@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -90,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -326,6 +329,8 @@ private data class S(
     val adminUserLabel: String,
     val apRunning: String,
     val apStopped: String,
+    val showPass: String,
+    val hidePass: String,
 )
 
 private val ArStrings = S(
@@ -480,6 +485,8 @@ private val ArStrings = S(
     adminUserLabel = "اسم مستخدم المايكروتك",
     apRunning = "الهوتسبوت شغال",
     apStopped = "الهوتسبوت واقف",
+    showPass = "إظهار كلمة السر",
+    hidePass = "إخفاء كلمة السر",
 )
 
 private val EnStrings = S(
@@ -634,6 +641,8 @@ private val EnStrings = S(
     adminUserLabel = "MikroTik username",
     apRunning = "Hotspot is on",
     apStopped = "Hotspot is off",
+    showPass = "Show password",
+    hidePass = "Hide password",
 )
 
 private enum class Tab(val icon: ImageVector) {
@@ -710,7 +719,7 @@ private fun App(
     var diskReady by remember { mutableStateOf(false) }
     var setupMsg by remember { mutableStateOf<String?>(null) }
     var adminPass by remember {
-        mutableStateOf(prefs.getString("admin_pass", "test1234")?.ifBlank { "test1234" } ?: "test1234")
+        mutableStateOf(prefs.getString("admin_pass", "") ?: "")
     }
     var ramMb by remember { mutableStateOf(prefs.getInt("vm_ram", 512)) }
     var autoStart by remember { mutableStateOf(prefs.getBoolean("vm_autostart", false)) }
@@ -745,6 +754,7 @@ private fun App(
     var autoThermalOn by remember { mutableStateOf(prefs.getBoolean("vm_autothermal", false)) }
     var battThreshold by remember { mutableStateOf(prefs.getInt("vm_battthresh", 20)) }
     var autoTriggered by remember { mutableStateOf(false) }
+    var lastApTryMs by remember { mutableStateOf(0L) }
 
     var profiles by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
     var activeProfileName by remember { mutableStateOf<String?>(null) }
@@ -756,7 +766,7 @@ private fun App(
     var currentSlot by remember { mutableStateOf(prefs.getString("hs_template", "hotspot") ?: "hotspot") }
     var templateMsg by remember { mutableStateOf<String?>(null) }
 
-    fun effectivePass() = adminPass.ifBlank { "test1234" }
+    fun effectivePass() = adminPass
 
     fun ensureNotifChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -1066,6 +1076,8 @@ private fun App(
                 false
             }
             busy = null
+            // لو التجهيز عيّن باسورد تلقائي (نسخ بتجبر باسورد)، حدّث الخانة من المحفوظ
+            adminPass = prefs.getString("admin_pass", adminPass) ?: adminPass
             refreshVmStatus()
             refreshLog()
             if (!ok) logText = s.startFailed + "\n" + logText
@@ -1130,6 +1142,15 @@ private fun App(
                 }
                 if (running && tab == Tab.STATUS) {
                     deviceStats = withContext(Dispatchers.IO) { VmManager.deviceStats(context) }
+                }
+                if (running && autoAp && !apUp && busy == null) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastApTryMs > 30_000) {
+                        lastApTryMs = now
+                        scope.launch {
+                            withContext(Dispatchers.IO) { VmManager.ensureSoftAp(ssid) }
+                        }
+                    }
                 }
             } else {
                 guestReady = false
@@ -1585,10 +1606,9 @@ private fun ControlTab(
                         value = adminUser, onValueChange = onAdminUser,
                         label = { Text(s.adminUserLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                     )
-                    OutlinedTextField(
-                        value = adminPassSetup, onValueChange = onAdminPassSetup,
-                        label = { Text(s.currentPassLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                    PasswordField(
+                        s = s, value = adminPassSetup, onValueChange = onAdminPassSetup,
+                        label = s.currentPassLabel,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onPickIso, enabled = busy == null) { Text(s.pickIso) }
@@ -1854,7 +1874,7 @@ private fun UsersTab(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(s.addUserTitle, style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(newUserName, onName, label = { Text(s.userName) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(newUserPass, onPass, label = { Text(s.userPass) }, modifier = Modifier.fillMaxWidth(), singleLine = true, visualTransformation = PasswordVisualTransformation())
+                PasswordField(s = s, value = newUserPass, onValueChange = onPass, label = s.userPass)
                 OutlinedTextField(newUserComment, onComment, label = { Text(s.userComment) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 Button(onClick = onAdd, enabled = newUserName.isNotBlank()) { Text(s.addUser) }
             }
@@ -2122,17 +2142,15 @@ private fun SettingsTab(
                 value = adminUser, onValueChange = onAdminUser,
                 label = { Text(s.adminUserLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
             )
-            OutlinedTextField(
-                value = adminPass, onValueChange = onAdminPass,
-                label = { Text(s.currentPassLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+            PasswordField(
+                s = s, value = adminPass, onValueChange = onAdminPass,
+                label = s.currentPassLabel,
             )
             OutlinedButton(onClick = onSaveLocalPass) { Text(s.saveLocal) }
             HorizontalDivider()
-            OutlinedTextField(
-                value = newAdminPass, onValueChange = onNewAdminPass,
-                label = { Text(s.newPassLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+            PasswordField(
+                s = s, value = newAdminPass, onValueChange = onNewAdminPass,
+                label = s.newPassLabel,
             )
             Button(onClick = onChangeAdminPass, enabled = vmRunning && newAdminPass.isNotBlank()) {
                 Text(s.changePassOnMikro)
@@ -2201,6 +2219,33 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+@Composable
+private fun PasswordField(
+    s: S,
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = modifier,
+        singleLine = true,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    contentDescription = if (visible) s.hidePass else s.showPass,
+                )
+            }
+        },
+    )
 }
 
 @Composable

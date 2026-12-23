@@ -139,11 +139,13 @@ object VmManager {
         val prefs = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("provisioned_v1", false)) {
             val iso = File(context.filesDir, "input.iso")
-            if (iso.exists()) {
+            val freshInstall = iso.exists()
+            if (freshInstall) {
                 installFromIso(context, ramMb, progress)
                 iso.delete()
             }
-            provisionGuest(context, user, pass, ramMb, progress)
+            // نسخ ISO المثبتة حديثًا بتبدأ بباسورد فاضي؛ الأقراص المستوردة بتسجل بالباسورد المدخل
+            provisionGuest(context, user, if (freshInstall) "" else pass, pass, ramMb, progress)
         }
         writeRunScript(context, ramMb)
         progress("تشغيل المحاكي...")
@@ -563,13 +565,13 @@ object VmManager {
         progress("تثبيت المايكروتك من ISO (كام دقيقة)...")
         if (!launchScript("run-install.sh", "install.log")) return
         if (!waitQmpUp(30)) return
-        Thread.sleep(90_000)
+        Thread.sleep(120_000)
         qmpType("a"); Thread.sleep(2000)
         qmpType("i"); Thread.sleep(4000)
         qmpType("n"); Thread.sleep(4000)
         qmpType("y")
         progress("جارٍ تثبيت الحزم...")
-        Thread.sleep(240_000)
+        Thread.sleep(300_000)
         qmpType("\n")
         Thread.sleep(15_000)
         runCatching { qmpCommand("quit") }
@@ -581,10 +583,90 @@ object VmManager {
     }
 
     /** تجهيز نسخة مايكروتك مضافة حديثًا للتشغيل: شبكة + هوتسبوت + API من الكونسول، وبعدين إقفال نضيف. */
+    /** تنفيذ أمر HMP واحد عبر QMP (جلسة جديدة). */
+    private fun qmpHuman(hmp: String): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", QMP_PORT), 5000)
+                socket.soTimeout = 8000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = socket.getOutputStream()
+                fun readReply() {
+                    while (true) {
+                        val line = reader.readLine() ?: return
+                        if (line.contains("\"return\"") || line.contains("\"error\"")) return
+                    }
+                }
+                reader.readLine()
+                writer.write("{\"execute\":\"qmp_capabilities\"}\r\n".toByteArray(Charsets.UTF_8)); writer.flush()
+                readReply()
+                val escaped = hmp.replace("\\", "\\\\").replace("\"", "\\\"")
+                writer.write(
+                    "{\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":\"$escaped\"}}\r\n"
+                        .toByteArray(Charsets.UTF_8)
+                )
+                writer.flush()
+                readReply()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun ppmHash(file: File): Long? {
+        return try {
+            val bytes = file.readBytes()
+            var idx = 0
+            var tokens = 0
+            while (tokens < 4 && idx < bytes.size) {
+                while (idx < bytes.size && bytes[idx].toInt() in 9..13 + 19) {
+                    if (bytes[idx] == '#'.code.toByte()) {
+                        while (idx < bytes.size && bytes[idx] != '\n'.code.toByte()) idx++
+                    } else {
+                        idx++
+                    }
+                }
+                while (idx < bytes.size && bytes[idx].toInt() !in 9..13 + 19) idx++
+                tokens++
+            }
+            if (tokens < 4) return null
+            var h = 0L
+            var i = idx
+            while (i < bytes.size) {
+                h = h * 31 + bytes[i].toInt()
+                i += 997
+            }
+            h
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** يستنى لحد ما شاشة الكونسول تستقر (شاشة الدخول) بدل وقت ثابت — أبطأ/أسرع حسب الجهاز. */
+    private fun waitForLoginPrompt(context: Context, maxSec: Int): Boolean {
+        val shot = File(context.filesDir, "prov-screen.ppm")
+        var prevHash: Long? = null
+        var stable = 0
+        var waited = 0
+        while (waited < maxSec) {
+            Thread.sleep(5000); waited += 5
+            runCatching { shot.delete() }
+            if (!qmpHuman("screendump ${shot.absolutePath}")) continue
+            if (!shot.exists()) continue
+            val hash = ppmHash(shot) ?: continue
+            if (hash == prevHash) stable++ else stable = 0
+            prevHash = hash
+            if (stable >= 2) return true
+        }
+        return stable >= 1
+    }
+
     private fun provisionGuest(
         context: Context,
         user: String,
-        pass: String,
+        loginPass: String,
+        setPass: String,
         ramMb: Int,
         progress: (String) -> Unit,
     ) {
@@ -592,10 +674,24 @@ object VmManager {
         writeRunScript(context, ramMb)
         if (!launchScript("run.sh", "provision.log")) return
         if (!waitQmpUp(30)) return
-        Thread.sleep(100_000)
+        waitForLoginPrompt(context, 240)
         qmpType(user + "\n"); Thread.sleep(3000)
-        qmpType(pass + "\n"); Thread.sleep(3000)
+        qmpType(loginPass + "\n"); Thread.sleep(3000)
+        if (loginPass.isBlank()) {
+            // أول دخول بباسورد فاضي في النسخ الجديدة بيطلب تعيين باسورد جديد مرتين؛
+            // لو المستخدم سابه فاضي نكتب باسورد افتراضي ونحفظه محليًا عشان الـ API يفضل شغال
+            val effectiveSetPass = setPass.ifBlank { "test1234" }
+            qmpType(effectiveSetPass + "\n"); Thread.sleep(2500)
+            qmpType(effectiveSetPass + "\n"); Thread.sleep(2500)
+            if (setPass.isBlank()) {
+                context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
+                    .putString("admin_pass", effectiveSetPass).apply()
+            }
+        }
         qmpType("\n"); Thread.sleep(2000)
+        if (setPass.isNotBlank()) {
+            qmpType("/user set $user password=$setPass\n"); Thread.sleep(2500)
+        }
         val commands = listOf(
             "/ip address add address=192.168.88.2/24 interface=ether1",
             "/ip address add address=192.168.215.235/24 interface=ether1",

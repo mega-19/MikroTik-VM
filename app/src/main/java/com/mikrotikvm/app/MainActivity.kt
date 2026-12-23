@@ -13,6 +13,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -32,21 +33,31 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Router
@@ -55,6 +66,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,6 +93,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,6 +115,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -146,6 +162,73 @@ private fun displayNameOf(ctx: Context, uri: Uri): String {
 private fun parseMajor(name: String): Int {
     val m = Regex("""(\d+)\.(\d+)""").find(name) ?: return 0
     return m.groupValues[1].toIntOrNull() ?: 0
+}
+
+/** يستخرج (الرئيسي.الفرعي) من اسم الملف مثل mikrotik-6.49.17.iso */
+private fun parseVersion(name: String): Pair<Int, Int> {
+    val m = Regex("""(\d+)\.(\d+)""").find(name) ?: return 0 to 0
+    val major = m.groupValues[1].toIntOrNull() ?: 0
+    val minor = m.groupValues[2].toIntOrNull() ?: 0
+    return major to minor
+}
+
+/** تصنيف دعم النسخة: 1=مدعومة (4.10..6.x)، 0=غير مدعومة، -1=غير معروفة من الاسم */
+private fun versionSupport(major: Int, minor: Int): Int {
+    if (major == 0) return -1
+    val supported = (major == 4 && minor >= 10) || major == 5 || major == 6
+    return if (supported) 1 else 0
+}
+
+/** فحص محتوى ISO: نسخ مايكروتك بصمتها في الـ Volume Label هي "MikroTik" — أي ملف تاني مرفوض. */
+private fun isMikroTikIso(file: java.io.File): Boolean {
+    return try {
+        file.inputStream().use { inp ->
+            var skipped = 0L
+            val target = 32768L + 40
+            while (skipped < target) {
+                val n = inp.skip(target - skipped)
+                if (n <= 0L) break
+                skipped += n
+            }
+            if (skipped < target) return false
+            val buf = ByteArray(32)
+            var read = 0
+            while (read < buf.size) {
+                val n = inp.read(buf, read, buf.size - read)
+                if (n < 0) break
+                read += n
+            }
+            read >= 8 && String(buf, 0, read, Charsets.US_ASCII).trim()
+                .equals("MikroTik", ignoreCase = true)
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/** فحص محتوى قرص جاهز: qcow2 (QFI\xfb) أو VDI (توقيع 0xBEDA107F عند offset 64). */
+private fun isDiskImageContent(file: java.io.File): Boolean {
+    return try {
+        file.inputStream().use { inp ->
+            val head = ByteArray(68)
+            var read = 0
+            while (read < head.size) {
+                val n = inp.read(head, read, head.size - read)
+                if (n < 0) break
+                read += n
+            }
+            if (read >= 4 && head[0] == 0x51.toByte() && head[1] == 0x46.toByte() &&
+                head[2] == 0x49.toByte() && head[3] == 0xFB.toByte()
+            ) {
+                true
+            } else {
+                read >= 68 && head[64] == 0x7F.toByte() && head[65] == 0x10.toByte() &&
+                    head[66] == 0xDA.toByte() && head[67] == 0xBE.toByte()
+            }
+        }
+    } catch (_: Exception) {
+        false
+    }
 }
 
 private data class BattInfo(val pct: Int, val charging: Boolean, val thermal: Int)
@@ -204,8 +287,6 @@ private data class S(
     val subtitle: String,
     val tabControl: String,
     val tabStatus: String,
-    val tabClients: String,
-    val tabUsers: String,
     val tabWeb: String,
     val tabSettings: String,
     val stopped: String,
@@ -353,6 +434,40 @@ private data class S(
     val apStopped: String,
     val showPass: String,
     val hidePass: String,
+    val wizardTitle: String,
+    val wizardHint: String,
+    val supportedRange: String,
+    val sourceIso: String,
+    val sourceDisk: String,
+    val chooseFile: String,
+    val chosenFile: String,
+    val versionTooNew: String,
+    val versionTooOld: String,
+    val versionUnknown: String,
+    val diskSizeLabel: String,
+    val credsTitle: String,
+    val credsHint: String,
+    val isoCredsHint: String,
+    val startSetup: String,
+    val changeVersion: String,
+    val stopVmFirst: String,
+    val cancelSetup: String,
+    val netSourceTitle: String,
+    val netAuto: String,
+    val netWifi: String,
+    val netData: String,
+    val netSourceHint: String,
+    val apBandTitle: String,
+    val band24: String,
+    val band5: String,
+    val bandHint: String,
+    val liveLogTitle: String,
+    val clearLog: String,
+    val webExternal: String,
+    val webDesktop: String,
+    val webMobile: String,
+    val needFileFirst: String,
+    val mustBeMikroTik: String,
 )
 
 private val ArStrings = S(
@@ -360,8 +475,6 @@ private val ArStrings = S(
     subtitle = "RouterOS جوه QEMU على الموبايل — التحكم عن طريق API المايكروتك",
     tabControl = "التحكم",
     tabStatus = "المايكروتك",
-    tabClients = "العملاء",
-    tabUsers = "المستخدمون",
     tabWeb = "الويب",
     tabSettings = "الإعدادات",
     stopped = "المحاكي متوقف",
@@ -509,6 +622,40 @@ private val ArStrings = S(
     apStopped = "الهوتسبوت واقف",
     showPass = "إظهار كلمة السر",
     hidePass = "إخفاء كلمة السر",
+    wizardTitle = "إعداد نسخة المايكروتك",
+    wizardHint = "اختر نسخة RouterOS نوع x86 وحدد مساحة القرص وحجم الرامات — والتطبيق هيثبتها ويجهزها للتشغيل على طول.",
+    supportedRange = "النسخ المدعومة: x86 من إصدار 4.10 إلى 6.49+. نسخ 7 غير مدعومة ولا يمكن تشغيلها هنا.",
+    sourceIso = "ملف ISO — تثبيت جديد",
+    sourceDisk = "قرص جاهز مفعّل / بإعداداتي في مكان تاني",
+    chooseFile = "اختيار الملف",
+    chosenFile = "الملف المختار",
+    versionTooNew = "الإصدار ده 7 أو أحدث — نسخ 7 مش مدعومة في التطبيق. اختر نسخة x86 من 4.10 إلى 6.49+.",
+    versionTooOld = "الإصدار ده أقدم من 4.10 — النسخ المدعومة من 4.10 إلى 6.49+ فقط.",
+    versionUnknown = "تعذر التعرف على إصدار مايكروتك من اسم الملف — يجب اختيار نسخة مايكروتك x86 مدعومة، وتأكد إن اسم الملف فيه رقم الإصدار مثل mikrotik-6.49.iso",
+    diskSizeLabel = "مساحة القرص",
+    credsTitle = "بيانات دخول النسخة الجاهزة",
+    credsHint = "اكتب اسم المستخدم وكلمة السر بتوع النسخة اللي كنت شغال بيها — التطبيق هيدخل بيها ويعدّل إعداداتها عشان تشتغل على المحاكي والهوتسبوت.",
+    isoCredsHint = "النسخة الجديدة هتبدأ من غير باسورد، والتطبيق هيظبط الشبكة والهوتسبوت والباسورد من الإعدادات.",
+    startSetup = "ابدأ التثبيت والتجهيز",
+    changeVersion = "تغيير نسخة المايكروتك",
+    stopVmFirst = "أوقف المحاكي أولاً قبل ما تغيّر النسخة",
+    cancelSetup = "رجوع",
+    netSourceTitle = "مصدر النت للهوتسبوت",
+    netAuto = "تلقائي",
+    netWifi = "وايفاي",
+    netData = "بيانات الموبايل",
+    netSourceHint = "تلقائي = حسب اتصال الجهاز الحالي. اختيار وايفاي أو بيانات بيجبر المحاكي على الشبكة دي عند التشغيل وتقدر تغيره وانت شغال.",
+    apBandTitle = "تردد نقطة الاتصال",
+    band24 = "2.4 جيجا",
+    band5 = "5 جيجا",
+    bandHint = "بيتطبق عند تشغيل نقطة الاتصال — لو غيّرته وهي شغالة، النقطة هتت restart بالتردد الجديد. بعض الأجهزة لا تدعم 5 جيجا كنقطة اتصال.",
+    liveLogTitle = "السجل المباشر",
+    clearLog = "مسح السجل",
+    webExternal = "فتح في المتصفح الخارجي",
+    webDesktop = "وضع الكمبيوتر",
+    webMobile = "وضع الموبايل",
+    needFileFirst = "اختر الملف الأول",
+    mustBeMikroTik = "الملف ده مش نسخة مايكروتك مدعومة — يجب اختيار نسخة مايكروتك x86 مدعومة (من 4.10 إلى 6.49+).",
 )
 
 private val EnStrings = S(
@@ -516,8 +663,6 @@ private val EnStrings = S(
     subtitle = "RouterOS inside QEMU on the phone — control via the MikroTik API",
     tabControl = "Control",
     tabStatus = "MikroTik",
-    tabClients = "Clients",
-    tabUsers = "Users",
     tabWeb = "Web",
     tabSettings = "Settings",
     stopped = "Emulator stopped",
@@ -665,13 +810,45 @@ private val EnStrings = S(
     apStopped = "Hotspot is off",
     showPass = "Show password",
     hidePass = "Hide password",
+    wizardTitle = "MikroTik image setup",
+    wizardHint = "Pick an x86 RouterOS image, choose disk size and RAM — the app will install and prepare it for you.",
+    supportedRange = "Supported versions: x86 from 4.10 to 6.49+. Version 7 is not supported and cannot run here.",
+    sourceIso = "ISO file — fresh install",
+    sourceDisk = "Ready activated disk / my existing config elsewhere",
+    chooseFile = "Choose file",
+    chosenFile = "Selected file",
+    versionTooNew = "This is version 7 or newer — version 7 is not supported. Pick an x86 image from 4.10 to 6.49+.",
+    versionTooOld = "This version is older than 4.10 — only 4.10 to 6.49+ are supported.",
+    versionUnknown = "Could not identify a MikroTik version from the file name — you must pick a supported x86 MikroTik image, and make sure the file name contains the version like mikrotik-6.49.iso",
+    diskSizeLabel = "Disk size",
+    credsTitle = "Ready image login credentials",
+    credsHint = "Enter the username and password of the image you were using — the app will log in with them and adapt its settings for the emulator and hotspot.",
+    isoCredsHint = "A fresh image starts with no password; the app will set up the network, hotspot and password from Settings.",
+    startSetup = "Start install & prepare",
+    changeVersion = "Change MikroTik image",
+    stopVmFirst = "Stop the emulator first before changing the image",
+    cancelSetup = "Back",
+    netSourceTitle = "Hotspot internet source",
+    netAuto = "Auto",
+    netWifi = "Wi-Fi",
+    netData = "Mobile data",
+    netSourceHint = "Auto = follows the device's current connection. Wi-Fi or Mobile data forces the emulator onto that network at start; you can also change it while running.",
+    apBandTitle = "Hotspot band",
+    band24 = "2.4 GHz",
+    band5 = "5 GHz",
+    bandHint = "Applied when the hotspot starts — if changed while running, the hotspot restarts on the new band. Some devices don't support 5 GHz hotspot.",
+    liveLogTitle = "Live log",
+    clearLog = "Clear log",
+    webExternal = "Open in external browser",
+    webDesktop = "Desktop mode",
+    webMobile = "Mobile mode",
+    needFileFirst = "Pick a file first",
+    mustBeMikroTik = "This file is not a supported MikroTik image — you must pick a supported x86 MikroTik version (4.10 to 6.49+).",
 )
 
 private enum class Tab(val icon: ImageVector) {
     CONTROL(Icons.Filled.PowerSettingsNew),
     STATUS(Icons.Filled.Router),
-    CLIENTS(Icons.Filled.Group),
-    USERS(Icons.Filled.Person),
     WEB(Icons.Filled.Language),
     SETTINGS(Icons.Filled.Settings),
 }
@@ -733,7 +910,6 @@ private fun App(
     var bootElapsedSec by remember { mutableStateOf(0) }
     var filesReady by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
-    var logText by remember { mutableStateOf("") }
     var rootOk by remember { mutableStateOf<Boolean?>(null) }
     var ssid by remember { mutableStateOf(prefs.getString("ssid", "MiniTest")?.ifBlank { "MiniTest" } ?: "MiniTest") }
     var adminUser by remember { mutableStateOf(prefs.getString("admin_user", "admin")?.ifBlank { "admin" } ?: "admin") }
@@ -744,8 +920,20 @@ private fun App(
         mutableStateOf(prefs.getString("admin_pass", "") ?: "")
     }
     var ramMb by remember { mutableStateOf(prefs.getInt("vm_ram", 512)) }
-    var autoStart by remember { mutableStateOf(prefs.getBoolean("vm_autostart", false)) }
     var autoAp by remember { mutableStateOf(prefs.getBoolean("vm_autoap", true)) }
+    var apBand by remember { mutableStateOf(prefs.getString("ap_band", "2") ?: "2") }
+    var netSource by remember { mutableStateOf(prefs.getString("net_source", "auto") ?: "auto") }
+    var diskSizeMb by remember { mutableStateOf(prefs.getInt("disk_size_mb", 512)) }
+    var forceSetup by remember { mutableStateOf(false) }
+    var wizardMode by remember { mutableStateOf("iso") }
+    var wizardFileName by remember { mutableStateOf<String?>(null) }
+    var wizardMajor by remember { mutableStateOf(0) }
+    var wizardMinor by remember { mutableStateOf(0) }
+    var wizardTmp by remember { mutableStateOf<java.io.File?>(null) }
+    val eventLog = remember { mutableStateListOf<String>() }
+    var prevRunning by remember { mutableStateOf(false) }
+    var prevGuestReady by remember { mutableStateOf(false) }
+    var prevApUp by remember { mutableStateOf(false) }
 
     var resource by remember { mutableStateOf<Map<String, String>?>(null) }
     var interfaces by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
@@ -756,10 +944,7 @@ private fun App(
 
     // حالة إعدادات الهوتسبوت القابلة للتغيير
     var hsEnabled by remember { mutableStateOf(true) }
-    var hsIdleMin by remember { mutableStateOf("5") }
-    var loginChap by remember { mutableStateOf(true) }
-    var loginPap by remember { mutableStateOf(true) }
-    var dnsServers by remember { mutableStateOf("8.8.8.8") }
+
     var hsLoaded by remember { mutableStateOf(false) }
     var settingsMsg by remember { mutableStateOf<String?>(null) }
     var newAdminPass by remember { mutableStateOf("") }
@@ -772,10 +957,6 @@ private fun App(
     var usersMsg by remember { mutableStateOf<String?>(null) }
 
     var deviceStats by remember { mutableStateOf<DeviceStats?>(null) }
-    var autoBattOn by remember { mutableStateOf(prefs.getBoolean("vm_autobatt", false)) }
-    var autoThermalOn by remember { mutableStateOf(prefs.getBoolean("vm_autothermal", false)) }
-    var battThreshold by remember { mutableStateOf(prefs.getInt("vm_battthresh", 20)) }
-    var autoTriggered by remember { mutableStateOf(false) }
     var lastApTryMs by remember { mutableStateOf(0L) }
 
     var profiles by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
@@ -787,6 +968,15 @@ private fun App(
 
     var currentSlot by remember { mutableStateOf(prefs.getString("hs_template", "hotspot") ?: "hotspot") }
     var templateMsg by remember { mutableStateOf<String?>(null) }
+
+    /** سطر واحد في السجل المباشر مع الوقت — بيتنده من أي خيط لأن قائمة compose snapshot بتتحدث بأمان. */
+    fun logEvent(msg: String) {
+        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val line = "$time  $msg"
+        if (eventLog.lastOrNull() == line) return
+        eventLog.add(line)
+        while (eventLog.size > 600) eventLog.removeAt(0)
+    }
 
     fun effectivePass() = adminPass
 
@@ -854,10 +1044,6 @@ private fun App(
         }
     }
 
-    fun refreshLog() {
-        scope.launch { logText = withContext(Dispatchers.IO) { VmManager.logTail() } }
-    }
-
     fun refreshVmStatus() {
         scope.launch { vmRunning = withContext(Dispatchers.IO) { VmManager.isRunning() } }
     }
@@ -871,22 +1057,14 @@ private fun App(
                 val data = withContext(Dispatchers.IO) {
                     MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
-                        Triple(
+                        Pair(
                             api.command("/system/resource/print").firstOrNull(),
                             api.command("/interface/print"),
-                            api.command("/ip/hotspot/active/print"),
                         )
                     }
                 }
                 resource = data.first
                 interfaces = data.second
-                clients = data.third
-                users = withContext(Dispatchers.IO) {
-                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                        api.login()
-                        api.command("/ip/hotspot/user/print")
-                    }
-                }
                 deviceStats = withContext(Dispatchers.IO) { VmManager.deviceStats(context) }
             } catch (e: Exception) {
                 apiError = e.message ?: "API"
@@ -928,7 +1106,12 @@ private fun App(
                         }
                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                         val profName = hs?.get("profile") ?: "hs-profile"
-                        GuestFtp.uploadDir(pass = effectivePass(), remoteDir = "hs-$slot", files = files)
+                        GuestFtp.uploadDir(
+                            user = adminUser.ifBlank { "admin" },
+                            pass = effectivePass(),
+                            remoteDir = "hs-$slot",
+                            files = files,
+                        )
                         val profs = api.command("/ip/hotspot/profile/print")
                         val profId = profs.firstOrNull { it["name"] == profName }?.get(".id") ?: "*0"
                         api.command(
@@ -941,8 +1124,10 @@ private fun App(
                 prefs.edit().putString("hs_template", slot).apply()
                 currentSlot = slot
                 templateMsg = s.templateApplied
+                logEvent(s.templateApplied + " ($slot)")
             } catch (e: Exception) {
                 templateMsg = s.templateFailed + (e.message ?: "")
+                logEvent(s.templateFailed + (e.message ?: ""))
             }
         }
     }
@@ -1022,16 +1207,7 @@ private fun App(
                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                         if (hs != null) {
                             hsEnabled = hs["disabled"] != "true"
-                            hsIdleMin = parseIdleMinutes(hs["idle-timeout"]).toString()
-                            val profileName = hs["profile"] ?: "default"
-                            val prof = api.command("/ip/hotspot/profile/print")
-                                .firstOrNull { it["name"] == profileName }
-                            val methods = prof?.get("login-by")?.split(",") ?: emptyList()
-                            loginChap = methods.contains("http-chap")
-                            loginPap = methods.contains("http-pap")
                         }
-                        val dns = api.command("/ip/dns/print").firstOrNull()
-                        dns?.get("servers")?.let { dnsServers = it }
                     }
                 }
                 hsLoaded = true
@@ -1045,17 +1221,22 @@ private fun App(
         if (uri != null) {
             scope.launch {
                 busy = s.pickIso + "..."
-                val ok = withContext(Dispatchers.IO) {
+                val picked = withContext(Dispatchers.IO) {
                     val tmp = java.io.File(context.cacheDir, "picked.iso")
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         tmp.outputStream().use { inp.copyTo(it) }
                     }
-                    val major = parseMajor(displayNameOf(context, uri))
-                    VmManager.prepareIsoInstall(context, tmp, major)
+                    tmp
                 }
+                val name = displayNameOf(context, uri)
+                val isMikro = withContext(Dispatchers.IO) { isMikroTikIso(picked) }
+                val (major, minor) = if (isMikro) parseVersion(name) else (0 to 0)
+                wizardTmp = picked
+                wizardFileName = name
+                wizardMajor = major
+                wizardMinor = minor
+                setupMsg = if (isMikro) null else s.mustBeMikroTik
                 busy = null
-                diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
-                setupMsg = if (ok) s.saved else s.apiErrorPrefix + "ISO"
             }
         }
     }
@@ -1064,17 +1245,22 @@ private fun App(
         if (uri != null) {
             scope.launch {
                 busy = s.pickDisk + "..."
-                val ok = withContext(Dispatchers.IO) {
+                val picked = withContext(Dispatchers.IO) {
                     val tmp = java.io.File(context.cacheDir, "import-disk.bin")
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         tmp.outputStream().use { inp.copyTo(it) }
                     }
-                    val major = parseMajor(displayNameOf(context, uri))
-                    VmManager.importDisk(context, tmp, major)
+                    tmp
                 }
+                val name = displayNameOf(context, uri)
+                val isDisk = withContext(Dispatchers.IO) { isDiskImageContent(picked) }
+                val (major, minor) = if (isDisk) parseVersion(name) else (0 to 0)
+                wizardTmp = picked
+                wizardFileName = name
+                wizardMajor = major
+                wizardMinor = minor
+                setupMsg = if (isDisk) null else s.mustBeMikroTik
                 busy = null
-                diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
-                setupMsg = if (ok) s.saved else s.apiErrorPrefix + "disk"
             }
         }
     }
@@ -1087,24 +1273,71 @@ private fun App(
         bootStartMs = System.currentTimeMillis()
         bootElapsedSec = 0
         busy = s.starting
+        logEvent(s.starting)
         scope.launch {
             val ok = try {
                 withContext(Dispatchers.IO) {
                     VmManager.startVm(
                         context, ssid, ramMb, autoAp,
                         adminUser.ifBlank { "admin" }, effectivePass(),
-                    ) { msg -> busy = msg }
+                    ) { msg ->
+                        busy = msg
+                        logEvent(msg)
+                    }
                 }
             } catch (e: Exception) {
-                logText = s.errorPrefix + (e.message ?: "")
+                logEvent(s.errorPrefix + (e.message ?: ""))
                 false
             }
             busy = null
             // لو التجهيز عيّن باسورد تلقائي (نسخ بتجبر باسورد)، حدّث الخانة من المحفوظ
             adminPass = prefs.getString("admin_pass", adminPass) ?: adminPass
             refreshVmStatus()
-            refreshLog()
-            if (!ok) logText = s.startFailed + "\n" + logText
+            if (!ok) logEvent(s.startFailed)
+        }
+    }
+
+    /** بدء معالج الإعداد: تثبيت/استيراد النسخة المختارة ثم تشغيل المحاكي من صفحة التحكم. */
+    fun startWizard() {
+        val tmp = wizardTmp ?: run {
+            setupMsg = s.needFileFirst
+            return
+        }
+        if (busy != null || vmRunning) return
+        prefs.edit().putString("admin_user", adminUser).putString("admin_pass", adminPass)
+            .putInt("vm_ram", ramMb).putInt("disk_size_mb", diskSizeMb).apply()
+        busy = s.startSetup + "..."
+        logEvent(s.startSetup)
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                if (wizardMode == "iso") {
+                    VmManager.prepareIsoInstall(context, tmp, wizardMajor, diskSizeMb)
+                } else {
+                    VmManager.importDisk(context, tmp, wizardMajor)
+                }
+            }
+            busy = null
+            if (ok) {
+                diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
+                forceSetup = false
+                tab = Tab.CONTROL
+                setupMsg = null
+                startVmAction()
+            } else {
+                setupMsg = s.apiErrorPrefix + wizardMode
+                logEvent(s.apiErrorPrefix + wizardMode)
+            }
+        }
+    }
+
+    // نبض السجل كل ثانية أثناء أي عملية طويلة عشان المستخدم يشوف إن الشغل ماشي وآخر مرحلة إيه
+    LaunchedEffect(busy) {
+        while (busy != null) {
+            val current = busy ?: break
+            val start = bootStartMs
+            val sec = if (start != null) ((System.currentTimeMillis() - start) / 1000).toInt() else 0
+            logEvent("+${sec}ث $current")
+            delay(1000)
         }
     }
 
@@ -1117,8 +1350,6 @@ private fun App(
             java.io.File(context.filesDir, "vmroot/.extract-ok").exists()
         }
         refreshVmStatus()
-        refreshLog()
-        if (rootOk == true && autoStart) startVmAction()
         while (true) {
             delay(3000)
             val running = withContext(Dispatchers.IO) { VmManager.qmpStatus() ?: false }
@@ -1148,21 +1379,9 @@ private fun App(
                         fetchApi()
                     }
                 }
-                if (running && (autoBattOn || autoThermalOn) && !autoTriggered) {
-                    val bi = batteryInfo(context)
-                    val lowBatt = autoBattOn && bi.pct <= battThreshold && !bi.charging
-                    val hot = autoThermalOn && bi.thermal >= PowerManager.THERMAL_STATUS_SEVERE
-                    if (lowBatt || hot) {
-                        autoTriggered = true
-                        logText = if (lowBatt) "${s.autoStoppedBatt} ${bi.pct}%" else s.autoStoppedThermal
-                        busy = s.safeStopping
-                        scope.launch {
-                            withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass(), context) }
-                            busy = null
-                            refreshVmStatus()
-                            refreshLog()
-                        }
-                    }
+                if (running != prevRunning) {
+                    prevRunning = running
+                    logEvent(if (running) s.stepVm else s.stopped)
                 }
                 if (running && tab == Tab.STATUS) {
                     deviceStats = withContext(Dispatchers.IO) { VmManager.deviceStats(context) }
@@ -1172,15 +1391,27 @@ private fun App(
                     if (now - lastApTryMs > 30_000) {
                         lastApTryMs = now
                         scope.launch {
-                            withContext(Dispatchers.IO) { VmManager.ensureSoftAp(ssid) }
+                            withContext(Dispatchers.IO) { VmManager.ensureSoftAp(context, ssid) }
                         }
                     }
                 }
             } else {
+                if (prevRunning) {
+                    prevRunning = false
+                    logEvent(s.stopped)
+                }
                 guestReady = false
                 bootStartMs = null
                 bootElapsedSec = 0
-                autoTriggered = false
+            }
+            if (guestReady && !prevGuestReady) {
+                prevGuestReady = true
+                logEvent(s.ready)
+            }
+            if (!guestReady) prevGuestReady = false
+            if (apUp != prevApUp) {
+                prevApUp = apUp
+                logEvent(if (apUp) s.apRunning else s.apStopped)
             }
         }
     }
@@ -1189,38 +1420,65 @@ private fun App(
         if (tab == Tab.SETTINGS && vmRunning && !hsLoaded) loadHotspotSettings()
     }
 
+    val showWizard = forceSetup || !diskReady
+
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(s.appTitle) },
-                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-            )
-        },
         bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t,
-                        onClick = {
-                            tab = t
-                            if (t == Tab.STATUS || t == Tab.CLIENTS || t == Tab.USERS) fetchApi()
-                            if (t == Tab.USERS) fetchProfiles()
-                            if (t == Tab.CONTROL) refreshLog()
-                        },
-                        icon = { Icon(t.icon, contentDescription = tabLabel(s, t)) },
-                        label = { Text(tabLabel(s, t), maxLines = 1) },
-                    )
+            if (!showWizard) {
+                NavigationBar {
+                    Tab.entries.forEach { t ->
+                        NavigationBarItem(
+                            selected = tab == t,
+                            onClick = {
+                                tab = t
+                                if (t == Tab.STATUS) fetchApi()
+                            },
+                            icon = { Icon(t.icon, contentDescription = tabLabel(s, t)) },
+                            label = { Text(tabLabel(s, t), maxLines = 1) },
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 12.dp)
+            Modifier.fillMaxSize().statusBarsPadding().padding(padding).padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            when (tab) {
+            if (showWizard) {
+                WizardScreen(
+                    s = s,
+                    rootOk = rootOk,
+                    busy = busy,
+                    mode = wizardMode,
+                    onMode = {
+                        wizardMode = it
+                        wizardTmp = null
+                        wizardFileName = null
+                        wizardMajor = 0
+                        wizardMinor = 0
+                        setupMsg = null
+                    },
+                    fileName = wizardFileName,
+                    major = wizardMajor,
+                    minor = wizardMinor,
+                    diskSizeMb = diskSizeMb,
+                    onDiskSize = { diskSizeMb = it },
+                    ramMb = ramMb,
+                    onRam = { ramMb = it },
+                    adminUser = adminUser,
+                    onAdminUser = { adminUser = it },
+                    adminPass = adminPass,
+                    onAdminPass = { adminPass = it },
+                    setupMsg = setupMsg,
+                    vmRunning = vmRunning,
+                    canCancel = forceSetup && diskReady,
+                    onCancel = { forceSetup = false },
+                    onPickFile = {
+                        if (wizardMode == "iso") isoPicker.launch("*/*") else diskPicker.launch("*/*")
+                    },
+                    onStart = { startWizard() },
+                )
+            } else when (tab) {
                 Tab.CONTROL -> ControlTab(
                     s = s,
                     vmRunning = vmRunning,
@@ -1238,187 +1496,43 @@ private fun App(
                     ),
                     busy = busy,
                     rootOk = rootOk,
-                    logText = logText,
+                    events = eventLog.toList(),
+                    onClearEvents = { eventLog.clear() },
+                    ssid = ssid,
+                    infoPairs = listOf(
+                        s.version to (resource?.get("version") ?: "—"),
+                        s.ramLabel to "$ramMb MB",
+                        s.diskSizeLabel to "$diskSizeMb MB",
+                        s.apBandTitle to if (apBand == "5") s.band5 else s.band24,
+                        s.netSourceTitle to when (netSource) {
+                            "wifi" -> s.netWifi
+                            "data" -> s.netData
+                            else -> s.netAuto
+                        },
+                    ),
                     onStart = { startVmAction() },
                     onStop = {
                         guestReady = false; bootStartMs = null; bootElapsedSec = 0
                         busy = s.safeStopping
+                        logEvent(s.safeStopping)
                         scope.launch {
                             runCatching { withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass(), context) } }
                             busy = null
                             refreshVmStatus()
-                            refreshLog()
+                            logEvent(s.stopped)
                         }
                     },
                     apUp = apUp,
-                    showSetup = !diskReady,
-                    adminUser = adminUser,
-                    onAdminUser = { adminUser = it },
-                    adminPassSetup = adminPass,
-                    onAdminPassSetup = { adminPass = it },
-                    setupMsg = setupMsg,
-                    onPickIso = {
-                        prefs.edit().putString("admin_user", adminUser).putString("admin_pass", adminPass).apply()
-                        isoPicker.launch("*/*")
-                    },
-                    onPickDisk = {
-                        prefs.edit().putString("admin_user", adminUser).putString("admin_pass", adminPass).apply()
-                        diskPicker.launch("*/*")
-                    },
-                    onRefreshLog = { refreshLog(); refreshVmStatus() },
                 )
-                Tab.STATUS -> StatusTab(s, resource, interfaces, apiError, apiBusy, deviceStats) { fetchApi() }
-                Tab.CLIENTS -> ClientsTab(s, clients, apiError, apiBusy) { fetchApi() }
-                Tab.USERS -> UsersTab(
-                    s = s, users = users, apiError = apiError, apiBusy = apiBusy,
-                    newUserName = newUserName, onName = { newUserName = it },
-                    newUserPass = newUserPass, onPass = { newUserPass = it },
-                    newUserComment = newUserComment, onComment = { newUserComment = it },
-                    usersMsg = usersMsg,
-                    userToDelete = userToDelete,
-                    onDeleteAsk = { userToDelete = it },
-                    onDeleteCancel = { userToDelete = null },
-                    onRefresh = { fetchApi() },
-                    onAdd = {
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        val words = mutableListOf(
-                                            "/ip/hotspot/user/add",
-                                            "=name=$newUserName",
-                                            "=password=$newUserPass",
-                                            "=profile=default",
-                                        )
-                                        if (newUserComment.isNotBlank()) words.add("=comment=$newUserComment")
-                                        api.command(*words.toTypedArray())
-                                    }
-                                }
-                                usersMsg = s.userAdded
-                                newUserName = ""; newUserPass = ""; newUserComment = ""
-                                fetchApi()
-                            } catch (e: Exception) {
-                                usersMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                        }
-                    },
-                    onConfirmDelete = {
-                        val row = userToDelete ?: return@UsersTab
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        api.command("/ip/hotspot/user/remove", "=.id=${row[".id"]}")
-                                    }
-                                }
-                                usersMsg = s.userDeleted
-                            } catch (e: Exception) {
-                                usersMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                            userToDelete = null
-                            fetchApi()
-                        }
-                    },
-                    onToggleEnabled = { row, enabled ->
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        api.command(
-                                            "/ip/hotspot/user/set",
-                                            "=.id=${row[".id"]}",
-                                            "=disabled=${if (enabled) "no" else "yes"}",
-                                        )
-                                    }
-                                }
-                                fetchApi()
-                            } catch (e: Exception) {
-                                usersMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                        }
-                    },
-                    profiles = profiles,
-                    activeProfileName = activeProfileName,
-                    profName = profName, onProfName = { profName = it },
-                    profDns = profDns, onProfDns = { profDns = it },
-                    profChap = profChap, onProfChap = { profChap = it },
-                    profPap = profPap, onProfPap = { profPap = it },
-                    onAddProfile = {
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        val methods = mutableListOf<String>().apply {
-                                            if (profChap) add("http-chap")
-                                            if (profPap) add("http-pap")
-                                        }.joinToString(",")
-                                        api.command(
-                                            "/ip/hotspot/profile/add",
-                                            "=name=$profName",
-                                            "=hotspot-address=192.168.215.235",
-                                            "=dns-name=$profDns",
-                                            "=login-by=$methods",
-                                            "=use-radius=no",
-                                        )
-                                    }
-                                }
-                                usersMsg = s.applied
-                                profName = ""
-                                fetchProfiles()
-                            } catch (e: Exception) {
-                                usersMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                        }
-                    },
-                    onSetActiveProfile = { row ->
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        val hs = api.command("/ip/hotspot/print").firstOrNull()
-                                        val hsId = hs?.get(".id") ?: "*0"
-                                        api.command(
-                                            "/ip/hotspot/set",
-                                            "=.id=$hsId",
-                                            "=profile=${row["name"]}",
-                                        )
-                                    }
-                                }
-                                usersMsg = s.applied
-                                fetchProfiles()
-                            } catch (e: Exception) {
-                                usersMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                        }
-                    },
-                    onDeleteProfile = { row ->
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        api.command("/ip/hotspot/profile/remove", "=.id=${row[".id"]}")
-                                    }
-                                }
-                                usersMsg = s.userDeleted
-                            } catch (e: Exception) {
-                                usersMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                            fetchProfiles()
-                        }
-                    },
+                Tab.STATUS -> StatusTab(
+                    s, resource, interfaces, apiError, apiBusy, deviceStats,
                     currentSlot = currentSlot,
                     templateMsg = templateMsg,
                     vmRunning = vmRunning,
                     onApplyBuiltin = { asset, slot -> applyBuiltinTemplate(asset, slot) },
                     onRestoreDefault = { restoreDefaultTemplate() },
                     onUploadZip = { zipLauncher.launch("*/*") },
-                )
+                ) { fetchApi() }
                 Tab.WEB -> WebTab(s)
                 Tab.SETTINGS -> SettingsTab(
                     s = s,
@@ -1427,16 +1541,35 @@ private fun App(
                     dynamic = dynamic, onDynamic = setDynamic,
                     ramMb = ramMb,
                     onRam = { ramMb = it; prefs.edit().putInt("vm_ram", it).apply() },
-                    autoStart = autoStart,
-                    onAutoStart = { autoStart = it; prefs.edit().putBoolean("vm_autostart", it).apply() },
                     autoAp = autoAp,
                     onAutoAp = { autoAp = it; prefs.edit().putBoolean("vm_autoap", it).apply() },
-                    autoBatt = autoBattOn,
-                    onAutoBatt = { autoBattOn = it; prefs.edit().putBoolean("vm_autobatt", it).apply() },
-                    battThreshold = battThreshold,
-                    onBattThreshold = { battThreshold = it; prefs.edit().putInt("vm_battthresh", it).apply() },
-                    autoThermal = autoThermalOn,
-                    onAutoThermal = { autoThermalOn = it; prefs.edit().putBoolean("vm_autothermal", it).apply() },
+                    apBand = apBand,
+                    onApBand = { band ->
+                        apBand = band
+                        prefs.edit().putString("ap_band", band).apply()
+                        if (vmRunning) {
+                            logEvent(s.apBandTitle + ": " + if (band == "5") s.band5 else s.band24)
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    VmManager.stopSoftApCmd()
+                                    Thread.sleep(1500)
+                                    VmManager.startSoftApCmd(context, ssid)
+                                }
+                            }
+                        }
+                    },
+                    netSource = netSource,
+                    onNetSource = { source ->
+                        netSource = source
+                        prefs.edit().putString("net_source", source).apply()
+                        if (vmRunning) {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    VmManager.applyNetSource(context) { msg -> logEvent(msg) }
+                                }
+                            }
+                        }
+                    },
                     ssid = ssid,
                     onSsid = { ssid = it; prefs.edit().putString("ssid", it).apply() },
                     adminUser = adminUser,
@@ -1471,15 +1604,16 @@ private fun App(
                         }
                     },
                     hsEnabled = hsEnabled, onHsEnabled = { hsEnabled = it },
-                    hsIdleMin = hsIdleMin, onHsIdleMin = { hsIdleMin = it },
-                    loginChap = loginChap, onLoginChap = { loginChap = it },
-                    loginPap = loginPap, onLoginPap = { loginPap = it },
-                    dnsServers = dnsServers, onDnsServers = { dnsServers = it },
                     settingsMsg = settingsMsg,
                     vmRunning = vmRunning,
                     onExportBackup = { exportLauncher.launch("mikrotik-vm-backup.qcow2") },
                     onImportBackup = { importLauncher.launch("*/*") },
-                    onLoadSettings = { loadHotspotSettings() },
+                    onChangeVersion = {
+                        forceSetup = true
+                        wizardFileName = null
+                        wizardTmp = null
+                        setupMsg = null
+                    },
                     onEnableDhcp = {
                         scope.launch {
                             try {
@@ -1521,10 +1655,6 @@ private fun App(
                         }
                     },
                     onApplyMikro = {
-                        if (!loginChap && !loginPap) {
-                            settingsMsg = s.needOneMethod
-                            return@SettingsTab
-                        }
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
@@ -1532,27 +1662,11 @@ private fun App(
                                         api.login()
                                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                                         val hsId = hs?.get(".id") ?: "*0"
-                                        val profileName = hs?.get("profile") ?: "hs-profile"
-                                        val prof = api.command("/ip/hotspot/profile/print")
-                                            .firstOrNull { it["name"] == profileName }
-                                        val profId = prof?.get(".id") ?: "*0"
-                                        val methods = mutableListOf<String>().apply {
-                                            if (loginChap) add("http-chap")
-                                            if (loginPap) add("http-pap")
-                                        }.joinToString(",")
-                                        val idle = hsIdleMin.toIntOrNull()?.coerceIn(0, 14400) ?: 5
                                         api.command(
                                             "/ip/hotspot/set",
                                             "=.id=$hsId",
                                             "=disabled=${if (hsEnabled) "no" else "yes"}",
-                                            "=idle-timeout=${idle}m",
                                         )
-                                        api.command(
-                                            "/ip/hotspot/profile/set",
-                                            "=.id=$profId",
-                                            "=login-by=$methods",
-                                        )
-                                        api.command("/ip/dns/set", "=servers=" + dnsServers.replace(" ", ""))
                                     }
                                 }
                                 settingsMsg = s.applied
@@ -1570,8 +1684,6 @@ private fun App(
 private fun tabLabel(s: S, t: Tab): String = when (t) {
     Tab.CONTROL -> s.tabControl
     Tab.STATUS -> s.tabStatus
-    Tab.CLIENTS -> s.tabClients
-    Tab.USERS -> s.tabUsers
     Tab.WEB -> s.tabWeb
     Tab.SETTINGS -> s.tabSettings
 }
@@ -1589,6 +1701,203 @@ private fun parseIdleMinutes(raw: String?): Int {
 // ---------------- التابات ----------------
 
 @Composable
+private fun WizardScreen(
+    s: S,
+    rootOk: Boolean?,
+    busy: String?,
+    mode: String,
+    onMode: (String) -> Unit,
+    fileName: String?,
+    major: Int,
+    minor: Int,
+    diskSizeMb: Int,
+    onDiskSize: (Int) -> Unit,
+    ramMb: Int,
+    onRam: (Int) -> Unit,
+    adminUser: String,
+    onAdminUser: (String) -> Unit,
+    adminPass: String,
+    onAdminPass: (String) -> Unit,
+    setupMsg: String?,
+    vmRunning: Boolean,
+    canCancel: Boolean,
+    onCancel: () -> Unit,
+    onPickFile: () -> Unit,
+    onStart: () -> Unit,
+) {
+    val support = versionSupport(major, minor)
+    Column(
+        Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (rootOk == false) {
+            Card(Modifier.fillMaxWidth()) {
+                Text(
+                    s.rootNotAvailable, Modifier.padding(12.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+        Text(s.wizardTitle, style = MaterialTheme.typography.titleLarge)
+        Text(
+            s.wizardHint, style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        ) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.Info, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.padding(horizontal = 5.dp))
+                Text(
+                    s.supportedRange,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = mode == "iso", onClick = { onMode("iso") },
+                label = { Text(s.sourceIso) }, modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = mode == "disk", onClick = { onMode("disk") },
+                label = { Text(s.sourceDisk) }, modifier = Modifier.weight(1f),
+            )
+        }
+        Button(
+            onClick = onPickFile, enabled = busy == null,
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+        ) {
+            Icon(Icons.Filled.Description, contentDescription = null)
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Text(s.chooseFile)
+        }
+        if (fileName != null) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.CheckCircle, contentDescription = null,
+                            tint = Color(0xFF2E7D32), modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(
+                            "${s.chosenFile}: $fileName",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    if (major > 0) {
+                        Text("${s.version}: $major.$minor", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        when {
+            fileName != null && support == 0 && major >= 7 -> Text(
+                s.versionTooNew, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            fileName != null && support == 0 -> Text(
+                s.versionTooOld, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            fileName != null && support == -1 -> Text(
+                s.versionUnknown, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        if (mode == "iso") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(s.diskSizeLabel, style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(512 to "512 MB", 1024 to "1 GB", 2048 to "2 GB").forEach { (mb, label) ->
+                            FilterChip(
+                                selected = diskSizeMb == mb, onClick = { onDiskSize(mb) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(s.ramLabel, style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(256, 512, 1024).forEach { mb ->
+                        FilterChip(
+                            selected = ramMb == mb, onClick = { onRam(mb) },
+                            label = { Text("$mb MB") },
+                        )
+                    }
+                }
+                Text(
+                    s.ramHint, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (mode == "disk") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(s.credsTitle, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        s.credsHint, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = adminUser, onValueChange = onAdminUser,
+                        label = { Text(s.adminUserLabel) },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                    PasswordField(
+                        s = s, value = adminPass, onValueChange = onAdminPass,
+                        label = s.currentPassLabel,
+                    )
+                }
+            }
+        } else {
+            Text(
+                s.isoCredsHint, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (vmRunning) {
+            Text(
+                s.stopVmFirst, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        setupMsg?.let {
+            Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+        }
+        Button(
+            onClick = onStart,
+            enabled = fileName != null && support == 1 && busy == null && !vmRunning,
+            modifier = Modifier.fillMaxWidth().height(58.dp),
+        ) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Text(s.startSetup)
+        }
+        if (canCancel) {
+            OutlinedButton(
+                onClick = onCancel, enabled = busy == null,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text(s.cancelSetup) }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
 private fun ControlTab(
     s: S,
     vmRunning: Boolean,
@@ -1597,20 +1906,18 @@ private fun ControlTab(
     steps: List<StepUi>,
     busy: String?,
     rootOk: Boolean?,
-    logText: String,
+    events: List<String>,
+    onClearEvents: () -> Unit,
+    ssid: String,
+    infoPairs: List<Pair<String, String>>,
     onStart: () -> Unit,
     onStop: () -> Unit,
     apUp: Boolean,
-    showSetup: Boolean,
-    adminUser: String,
-    onAdminUser: (String) -> Unit,
-    adminPassSetup: String,
-    onAdminPassSetup: (String) -> Unit,
-    setupMsg: String?,
-    onPickIso: () -> Unit,
-    onPickDisk: () -> Unit,
-    onRefreshLog: () -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(events.size) {
+        if (events.isNotEmpty()) listState.animateScrollToItem(events.size - 1)
+    }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (rootOk == false) {
             Card(Modifier.fillMaxWidth()) {
@@ -1621,42 +1928,23 @@ private fun ControlTab(
             }
             Spacer(Modifier.height(8.dp))
         }
-        if (showSetup) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(s.setupTitle, style = MaterialTheme.typography.titleSmall)
-                    Text(s.setupHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(
-                        value = adminUser, onValueChange = onAdminUser,
-                        label = { Text(s.adminUserLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    )
-                    PasswordField(
-                        s = s, value = adminPassSetup, onValueChange = onAdminPassSetup,
-                        label = s.currentPassLabel,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onPickIso, enabled = busy == null) { Text(s.pickIso) }
-                        OutlinedButton(onClick = onPickDisk, enabled = busy == null) { Text(s.pickDisk) }
-                    }
-                    setupMsg?.let {
-                        Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val dotColor = when {
-                        guestReady -> Color(0xFF2E7D32)
-                        vmRunning -> Color(0xFFF9A825)
-                        else -> Color(0xFF9E9E9E)
-                    }
                     Box(
-                        Modifier.size(14.dp).clip(CircleShape).background(dotColor)
-                    )
-                    Spacer(Modifier.padding(horizontal = 4.dp))
+                        Modifier.size(58.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(
+                            Icons.Filled.Router, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.align(Alignment.Center).size(32.dp),
+                        )
+                    }
+                    Spacer(Modifier.padding(horizontal = 7.dp))
                     Column {
                         Text(
                             when {
@@ -1664,44 +1952,71 @@ private fun ControlTab(
                                 vmRunning -> "${s.booting} ($bootElapsedSec)"
                                 else -> s.stopped
                             },
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         if (guestReady) {
                             Text(
                                 s.readyHint,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(10.dp).clip(CircleShape)
-                                    .background(if (apUp) Color(0xFF2E7D32) else Color(0xFF9E9E9E))
-                            )
-                            Spacer(Modifier.padding(horizontal = 4.dp))
-                            Text(
-                                if (apUp) s.apRunning else s.apStopped,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                         }
                     }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(11.dp).clip(CircleShape)
+                            .background(if (apUp) Color(0xFF2E7D32) else Color(0xFF9E9E9E))
+                    )
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text(
+                        if (apUp) "${s.apRunning} • $ssid" else s.apStopped,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
                 }
                 busy?.let { msg ->
-                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.padding(end = 8.dp))
-                        Text(msg)
+                        CircularProgressIndicator(
+                            Modifier.padding(end = 8.dp).size(20.dp), strokeWidth = 2.dp,
+                        )
+                        Text(msg, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !vmRunning && busy == null, onClick = onStart) { Text(s.startVm) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        enabled = vmRunning && busy == null,
+                        onClick = onStart, enabled = !vmRunning && busy == null,
+                        modifier = Modifier.weight(1f).height(56.dp),
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(s.startVm)
+                    }
+                    Button(
+                        onClick = onStop, enabled = vmRunning && busy == null,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        onClick = onStop,
-                    ) { Text(s.stopVm) }
+                        modifier = Modifier.weight(1f).height(56.dp),
+                    ) {
+                        Icon(Icons.Filled.Stop, contentDescription = null)
+                        Spacer(Modifier.padding(horizontal = 4.dp))
+                        Text(s.stopVm)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                infoPairs.forEach { (label, value) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            label, Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(value, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         }
@@ -1733,21 +2048,46 @@ private fun ControlTab(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(s.vmLog, style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onRefreshLog) { Icon(Icons.Filled.Refresh, contentDescription = s.refresh) }
-        }
         Card(Modifier.fillMaxWidth()) {
-            Text(
-                logText.ifBlank { "—" },
-                Modifier.padding(10.dp),
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        s.liveLogTitle, style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onClearEvents) {
+                        Icon(Icons.Filled.Clear, contentDescription = s.clearLog)
+                    }
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxWidth().height(240.dp),
+                ) {
+                    if (events.isEmpty()) {
+                        item {
+                            Text(
+                                "—", Modifier.padding(6.dp),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    items(events) { line ->
+                        Text(
+                            line, Modifier.padding(vertical = 1.dp),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
+        Spacer(Modifier.height(16.dp))
     }
 }
+
 
 @Composable
 private fun StatusTab(
@@ -1757,6 +2097,12 @@ private fun StatusTab(
     apiError: String?,
     apiBusy: Boolean,
     stats: DeviceStats?,
+    currentSlot: String,
+    templateMsg: String?,
+    vmRunning: Boolean,
+    onApplyBuiltin: (String, String) -> Unit,
+    onRestoreDefault: () -> Unit,
+    onUploadZip: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     Button(onClick = onRefresh, enabled = !apiBusy) {
@@ -1819,6 +2165,44 @@ private fun StatusTab(
                 )
             }
         }
+        Spacer(Modifier.height(14.dp))
+        // صفحة الدخول المخصصة
+        Text(s.loginPageTitle, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        val builtins = listOf(
+            Triple("dark.zip", "dark", s.tplDark),
+            Triple("light.zip", "light", s.tplLight),
+            Triple("glass.zip", "glass", s.tplGlass),
+            Triple("classic.zip", "classic", s.tplClassic),
+        )
+        builtins.forEach { (asset, slot, label) ->
+            Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        if (currentSlot == slot) {
+                            Text(s.currentTemplate, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Button(onClick = { onApplyBuiltin(asset, slot) }, enabled = vmRunning) {
+                        Text(s.applyTemplate)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onRestoreDefault, enabled = vmRunning) { Text(s.restoreDefault) }
+            OutlinedButton(onClick = onUploadZip, enabled = vmRunning) { Text(s.uploadZip) }
+        }
+        templateMsg?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -2044,20 +2428,94 @@ private fun UsersTab(
 
 @Composable
 private fun WebTab(s: S) {
-    Text(s.webHint, style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.height(6.dp))
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                webViewClient = WebViewClient()
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                loadUrl("http://127.0.0.1:8080/")
+    val context = LocalContext.current
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var currentUrl by remember { mutableStateOf("http://127.0.0.1:8080/") }
+    var desktopMode by remember { mutableStateOf(true) }
+
+    fun applyMode(wv: WebView) {
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = desktopMode
+            loadWithOverviewMode = desktopMode
+            userAgentString = if (desktopMode) {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            } else {
+                WebSettings.getDefaultUserAgent(wv.context)
             }
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
+        }
+    }
+
+    LaunchedEffect(desktopMode) {
+        webViewRef?.let {
+            applyMode(it)
+            it.reload()
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Text(s.webHint, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            IconButton(onClick = {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl))
+                context.startActivity(intent)
+            }) {
+                Icon(Icons.Filled.OpenInNew, contentDescription = s.webExternal)
+            }
+            Spacer(Modifier.weight(1f))
+            FilterChip(
+                selected = desktopMode, onClick = { desktopMode = true },
+                label = { Text(s.webDesktop) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.DesktopWindows, contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+            )
+            FilterChip(
+                selected = !desktopMode, onClick = { desktopMode = false },
+                label = { Text(s.webMobile) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.PhoneAndroid, contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+            )
+            IconButton(onClick = { webViewRef?.reload() }) {
+                Icon(Icons.Filled.Refresh, contentDescription = s.refresh)
+            }
+        }
+        Text(
+            currentUrl, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+        )
+        Spacer(Modifier.height(6.dp))
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    webViewRef = this
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            super.onPageStarted(view, url, favicon)
+                            if (url != null) currentUrl = url
+                        }
+                    }
+                    applyMode(this)
+                    loadUrl("http://127.0.0.1:8080/")
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
+
 
 @Composable
 private fun SettingsTab(
@@ -2066,11 +2524,9 @@ private fun SettingsTab(
     themeMode: String, onThemeMode: (String) -> Unit,
     dynamic: Boolean, onDynamic: (Boolean) -> Unit,
     ramMb: Int, onRam: (Int) -> Unit,
-    autoStart: Boolean, onAutoStart: (Boolean) -> Unit,
     autoAp: Boolean, onAutoAp: (Boolean) -> Unit,
-    autoBatt: Boolean, onAutoBatt: (Boolean) -> Unit,
-    battThreshold: Int, onBattThreshold: (Int) -> Unit,
-    autoThermal: Boolean, onAutoThermal: (Boolean) -> Unit,
+    apBand: String, onApBand: (String) -> Unit,
+    netSource: String, onNetSource: (String) -> Unit,
     ssid: String, onSsid: (String) -> Unit,
     adminUser: String, onAdminUser: (String) -> Unit,
     adminPass: String, onAdminPass: (String) -> Unit,
@@ -2078,15 +2534,11 @@ private fun SettingsTab(
     newAdminPass: String, onNewAdminPass: (String) -> Unit,
     onChangeAdminPass: () -> Unit,
     hsEnabled: Boolean, onHsEnabled: (Boolean) -> Unit,
-    hsIdleMin: String, onHsIdleMin: (String) -> Unit,
-    loginChap: Boolean, onLoginChap: (Boolean) -> Unit,
-    loginPap: Boolean, onLoginPap: (Boolean) -> Unit,
-    dnsServers: String, onDnsServers: (String) -> Unit,
     settingsMsg: String?,
     vmRunning: Boolean,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    onLoadSettings: () -> Unit,
+    onChangeVersion: () -> Unit,
     onApplyMikro: () -> Unit,
     onEnableDhcp: () -> Unit,
 ) {
@@ -2115,7 +2567,7 @@ private fun SettingsTab(
             }
         }
         Spacer(Modifier.height(10.dp))
-        // المحاكي
+        // المحاكي والشبكة
         SettingsCard(s.vmSettings) {
             Text(s.ramLabel, style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2125,39 +2577,33 @@ private fun SettingsTab(
             }
             Text(s.ramHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.autoStartLabel, Modifier.weight(1f))
-                Switch(checked = autoStart, onCheckedChange = onAutoStart)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(s.autoApLabel, Modifier.weight(1f))
                 Switch(checked = autoAp, onCheckedChange = onAutoAp)
             }
             HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.autoBatt, Modifier.weight(1f))
-                Switch(checked = autoBatt, onCheckedChange = onAutoBatt)
+            Text(s.netSourceTitle, style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = netSource == "auto", onClick = { onNetSource("auto") }, label = { Text(s.netAuto) })
+                FilterChip(selected = netSource == "wifi", onClick = { onNetSource("wifi") }, label = { Text(s.netWifi) })
+                FilterChip(selected = netSource == "data", onClick = { onNetSource("data") }, label = { Text(s.netData) })
             }
-            if (autoBatt) {
-                Text(s.battThreshold, style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(10, 20, 30).forEach { pct ->
-                        FilterChip(selected = battThreshold == pct, onClick = { onBattThreshold(pct) }, label = { Text("$pct%") })
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.autoThermal, Modifier.weight(1f))
-                Switch(checked = autoThermal, onCheckedChange = onAutoThermal)
-            }
+            Text(s.netSourceHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
-        // الواي فاي
+        // الواي فاي ونقطة الاتصال
         SettingsCard(s.wifiSettings) {
             OutlinedTextField(
                 value = ssid, onValueChange = onSsid,
                 label = { Text(s.ssidLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
             )
             Text(s.ssidHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider()
+            Text(s.apBandTitle, style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = apBand == "2", onClick = { onApBand("2") }, label = { Text(s.band24) })
+                FilterChip(selected = apBand == "5", onClick = { onApBand("5") }, label = { Text(s.band5) })
+            }
+            Text(s.bandHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
         // المايكروتك
@@ -2179,61 +2625,43 @@ private fun SettingsTab(
             Button(onClick = onChangeAdminPass, enabled = vmRunning && newAdminPass.isNotBlank()) {
                 Text(s.changePassOnMikro)
             }
-            settingsMsg?.let {
-                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-            }
         }
         Spacer(Modifier.height(10.dp))
-        // النسخ الاحتياطي
+        // الهوتسبوت
+        SettingsCard(s.hotspotSettings) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(s.hsEnabled, Modifier.weight(1f))
+                Switch(checked = hsEnabled, onCheckedChange = onHsEnabled)
+            }
+            Button(onClick = onApplyMikro, enabled = vmRunning) { Text(s.applyMikro) }
+            HorizontalDivider()
+            Text(s.dhcpHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = onEnableDhcp, enabled = vmRunning) { Text(s.dhcpEnable) }
+        }
+        Spacer(Modifier.height(10.dp))
+        // النسخ الاحتياطي وتغيير النسخة
         SettingsCard(s.backupTitle) {
             Text(s.backupHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onExportBackup, enabled = !vmRunning) { Text(s.backupExport) }
                 OutlinedButton(onClick = onImportBackup, enabled = !vmRunning) { Text(s.backupImport) }
             }
-            settingsMsg?.let {
-                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        // الهوتسبوت و DNS
-        SettingsCard(s.hotspotSettings) {
-            if (vmRunning) {
-                OutlinedButton(onClick = onLoadSettings) { Text(s.loadSettings) }
-            }
-            Text(s.appliedHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.hsEnabled, Modifier.weight(1f))
-                Switch(checked = hsEnabled, onCheckedChange = onHsEnabled)
-            }
-            OutlinedTextField(
-                value = hsIdleMin, onValueChange = { onHsIdleMin(it.filter(Char::isDigit)) },
-                label = { Text(s.idleTimeoutLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-            )
-            Text(s.loginMethods, style = MaterialTheme.typography.labelLarge)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.methodChap, Modifier.weight(1f))
-                Checkbox(checked = loginChap, onCheckedChange = onLoginChap)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.methodPap, Modifier.weight(1f))
-                Checkbox(checked = loginPap, onCheckedChange = onLoginPap)
-            }
-            OutlinedTextField(
-                value = dnsServers, onValueChange = onDnsServers,
-                label = { Text(s.dnsServersLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-            )
-            Button(onClick = onApplyMikro, enabled = vmRunning) { Text(s.applyMikro) }
             HorizontalDivider()
-            Text(s.dhcpHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(onClick = onEnableDhcp, enabled = vmRunning) { Text(s.dhcpEnable) }
-            settingsMsg?.let {
-                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(
+                onClick = onChangeVersion, enabled = !vmRunning,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(s.changeVersion) }
+            if (vmRunning) {
+                Text(
+                    s.stopVmFirst, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         Spacer(Modifier.height(16.dp))
     }
 }
+
 
 @Composable
 private fun SettingsCard(title: String, content: @Composable () -> Unit) {

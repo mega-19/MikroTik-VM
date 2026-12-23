@@ -115,7 +115,7 @@ object VmManager {
               -boot order=c \
               -netdev tap,id=lan,ifname=taplan0,script=no,downscript=no \
               -device rtl8139,netdev=lan,mac=08:00:27:CF:84:C0 \
-              -netdev user,id=wan,hostfwd=tcp::8728-:8728,hostfwd=tcp::8291-:8291,hostfwd=tcp::8080-:80 \
+              -netdev user,id=wan,hostfwd=tcp::8728-:8728,hostfwd=tcp::8291-:8291,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21 \
               -device rtl8139,netdev=wan,mac=52:54:00:12:34:57 \
               -display none \
               -qmp tcp:127.0.0.1:$QMP_PORT,server,nowait \
@@ -173,9 +173,10 @@ object VmManager {
         if (qmpStatus() == null) return false
         progress("ضبط الشبكة...")
         applyNetwork()
+        applyNetSource(context, progress)
         if (autoAp) {
             progress("تشغيل الهوتسبوت...")
-            ensureSoftAp(effectiveSsid)
+            ensureSoftAp(context, effectiveSsid)
         }
         // DHCP من المايكروتك نفسه (اختياري من الإعدادات): مرحّل + إيقاف dnsmasq بتاع أندرويد
         val dhcpPrefs = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
@@ -231,6 +232,8 @@ object VmManager {
         RootShell.runOk("ip rule add iif swlan0 table 2000 priority 1000")
         // الشبكة المتصلة الأول في نفس الجدول، وإلا إضافة المسار الافتراضي بتفشل (Network is unreachable)
         RootShell.runOk("ip route add 192.168.88.0/24 dev taplan0 table 2000")
+        // مسار مباشر من الموبايل لشبكة الضيف (الجدول الرئيسي عند أندرويد بيتمسح مع تغير الشبكات)
+        RootShell.runOk("ip rule add to 192.168.88.0/24 lookup 2000 priority 800")
         RootShell.runOk("ip route add default via 192.168.88.2 dev taplan0 table 2000")
         RootShell.runOk(
             "iptables -C FORWARD -i swlan0 -o taplan0 -j ACCEPT 2>/dev/null || " +
@@ -250,6 +253,58 @@ object VmManager {
         )
     }
 
+    /** مصدر نت المحاكي: APII من الإعدادات (auto/wifi/data) — بيجبر سوكيتات QEMU (روت) على جدول شبكة معين. */
+    fun applyNetSource(context: Context, progress: (String) -> Unit) {
+        try {
+            val mode = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
+                .getString("net_source", "auto") ?: "auto"
+            when (mode) {
+                "wifi" -> {
+                    RootShell.runOk("svc wifi enable")
+                    RootShell.runOk("ip rule del priority 900")
+                    if (RootShell.runOk("ip rule add uidrange 0-0 lookup wlan0 priority 900")) {
+                        progress("مصدر النت: الواي فاي (تم تثبيت مسار المحاكي على كارت الوايفاي)")
+                    } else {
+                        progress("مصدر النت: الواي فاي (تعذر تثبيت المسار — المسار الافتراضي)")
+                    }
+                }
+                "data" -> {
+                    RootShell.runOk("svc data enable")
+                    progress("مصدر النت: بيانات الموبايل — البحث عن جدول شبكة البيانات...")
+                    var table: String? = null
+                    var tries = 0
+                    while (table == null && tries < 6) {
+                        table = findCellularTable()
+                        if (table == null) {
+                            Thread.sleep(3000); tries++
+                        }
+                    }
+                    RootShell.runOk("ip rule del priority 900")
+                    if (table != null) {
+                        RootShell.runOk("ip rule add uidrange 0-0 lookup $table priority 900")
+                        progress("مصدر النت: بيانات الموبايل (جدول $table)")
+                    } else {
+                        progress("تحذير: لم يتم العثور على شبكة بيانات موبايل — تأكد من شريحة البيانات، وسيكمل التشغيل على المسار الافتراضي")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            progress("تنبيه مصدر النت: ${e.message ?: ""}")
+        }
+    }
+
+    private fun findCellularTable(): String? {
+        val rules = RootShell.run("ip rule show").second
+        val names = Regex("lookup\\s+(\\S+)").findAll(rules).map { it.groupValues[1] }.distinct()
+        for (n in names) {
+            if (n in listOf("wlan0", "local_network", "legacy_system", "legacy_network", "local", "2000")) continue
+            val routes = RootShell.run("ip route show table $n").second
+            if (Regex("default[^\\n]*dev\\s+(rmnet\\w*|ccmni\\w*)").containsMatchIn(routes)) return n
+        }
+        val all = RootShell.run("ip route show table all").second
+        return Regex("default[^\\n]*dev\\s+((?:rmnet|ccmni)\\w*)").find(all)?.groupValues?.get(1)
+    }
+
     private fun startDhcpRelayWithDnsmasqKill() {
         try {
             val out = RootShell.run("ip addr show swlan0").second
@@ -263,6 +318,8 @@ object VmManager {
 
     fun removeNetworkRules() {
         DhcpRelay.stop()
+        RootShell.runOk("ip rule del priority 800")
+        RootShell.runOk("ip rule del priority 900")
         RootShell.runOk("ip rule del iif swlan0 table 2000")
         RootShell.runOk("ip route flush table 2000")
         RootShell.runOk("iptables -D FORWARD -i swlan0 -o taplan0 -j ACCEPT")
@@ -290,13 +347,14 @@ object VmManager {
     }
 
     /** تجهيز تثبيت ISO: نسخ الـ ISO وحفظ إصدارها (التثبيت نفسه بيحصل على قرص raw — أنسب للنسخ القديمة). */
-    fun prepareIsoInstall(context: Context, isoSrc: File, major: Int = 0): Boolean {
+    fun prepareIsoInstall(context: Context, isoSrc: File, major: Int = 0, sizeMb: Int = 512): Boolean {
         return try {
             isoSrc.copyTo(File(context.filesDir, "input.iso"), overwrite = true)
             diskFile(context).delete()
             context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
                 .putBoolean("provisioned_v1", false)
                 .putInt("disk_major", major)
+                .putInt("disk_size_mb", sizeMb.coerceIn(256, 8192))
                 .apply()
             RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")} ${RootShell.q("$TMP_DIR/disk.raw")}")
             true
@@ -343,13 +401,23 @@ object VmManager {
         }
     }
 
-    fun ensureSoftAp(ssid: String) {
+    fun ensureSoftAp(context: Context, ssid: String) {
         if (softApUp()) return
-        RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b 2", 30_000)
+        startSoftApCmd(context, ssid)
     }
 
-    fun startSoftApCmd(ssid: String) {
-        RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b 2", 30_000)
+    fun startSoftApCmd(context: Context, ssid: String) {
+        val band = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
+            .getString("ap_band", "2") ?: "2"
+        RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b $band", 30_000)
+        // بعض الأجهزة لا تدعم التردد المختار كنقطة اتصال (مثل 5G) — نرجع لـ 2.4 تلقائيًا بدل فشل صامت
+        var tries = 0
+        while (!softApUp() && tries < 4) {
+            Thread.sleep(2000); tries++
+        }
+        if (!softApUp() && band != "2") {
+            RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b 2", 30_000)
+        }
     }
 
     fun stopSoftApCmd() {
@@ -569,6 +637,17 @@ object VmManager {
     }
 
     /** تثبيت RouterOS من ISO على القرص الفاضي بأتمتة مفاتيح المثبّت (نفس تسلسل التجربة اليدوية). */
+    /** نوم متقطع مع تحديث تقدم كل 10 ثواني عشان السجل الحي يبين إن العملية لسه شغالة. */
+    private fun sleepWithProgress(totalSec: Int, label: String, progress: (String) -> Unit) {
+        var done = 0
+        while (done < totalSec) {
+            val step = minOf(10, totalSec - done)
+            Thread.sleep(step * 1000L)
+            done += step
+            progress("$label ${done}/${totalSec} ث")
+        }
+    }
+
     private fun installFromIso(context: Context, ramMb: Int, progress: (String) -> Unit) {
         val isoSrc = File(context.filesDir, "input.iso")
         if (!isoSrc.exists()) return
@@ -577,19 +656,21 @@ object VmManager {
             RootShell.runOk("cp ${RootShell.q(isoSrc.absolutePath)} ${RootShell.q(isoTmp.absolutePath)}")
         }
         // التثبيت على قرص raw الأول (مثبتات قديمة بتفشل في تقسيم qcow2) وبعدين يتحول
+        val sizeMb = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
+            .getInt("disk_size_mb", 512).coerceIn(256, 8192)
         RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.raw")}")
-        RootShell.runOk("LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img create -f raw ${RootShell.q("$TMP_DIR/disk.raw")} 512M")
+        RootShell.runOk("LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img create -f raw ${RootShell.q("$TMP_DIR/disk.raw")} ${sizeMb}M")
         writeInstallScript(context, ramMb)
         progress("تثبيت المايكروتك من ISO (كام دقيقة)...")
         if (!launchScript("run-install.sh", "install.log")) return
         if (!waitQmpUp(30)) return
-        Thread.sleep(120_000)
+        sleepWithProgress(120, "انتظار إقلاع مثبت النسخة من القرص المضغوط...", progress)
         qmpType("a"); Thread.sleep(2000)
         qmpType("i"); Thread.sleep(4000)
         qmpType("n"); Thread.sleep(4000)
         qmpType("y")
         progress("جارٍ تثبيت الحزم...")
-        Thread.sleep(300_000)
+        sleepWithProgress(300, "تثبيت حزم RouterOS على القرص...", progress)
         qmpType("\n")
         Thread.sleep(15_000)
         runCatching { qmpCommand("quit") }
@@ -688,7 +769,7 @@ object VmManager {
     }
 
     /** يستنى لحد ما شاشة الكونسول تستقر على شكل شاشة الدخول (نص فوق بس) بدل وقت ثابت. */
-    private fun waitForLoginPrompt(context: Context, maxSec: Int): Boolean {
+    private fun waitForLoginPrompt(context: Context, maxSec: Int, progress: (String) -> Unit = {}): Boolean {
         val shot = File(context.filesDir, "prov-screen.ppm")
         var prevHash: Long? = null
         var stable = 0
@@ -696,6 +777,7 @@ object VmManager {
         var waited = 0
         while (waited < maxSec) {
             Thread.sleep(5000); waited += 5
+            progress("انتظار شاشة دخول المايكروتك... ${waited} ث")
             runCatching { shot.delete() }
             if (!qmpHuman("screendump ${shot.absolutePath}")) continue
             if (!shot.exists()) continue
@@ -720,7 +802,7 @@ object VmManager {
         writeRunScript(context, ramMb)
         if (!launchScript("run.sh", "provision.log")) return
         if (!waitQmpUp(30)) return
-        waitForLoginPrompt(context, 240)
+        waitForLoginPrompt(context, 240, progress)
         qmpType(user + "\n"); Thread.sleep(3000)
         qmpType(loginPass + "\n"); Thread.sleep(3000)
         if (loginPass.isBlank()) {
@@ -754,6 +836,7 @@ object VmManager {
             "/ip dns static add name=portal.local address=192.168.215.235",
         )
         for (cmd in commands) {
+            progress("تنفيذ على المايكروتك: ${cmd.take(48)}")
             qmpType(cmd + "\n")
             Thread.sleep(2500)
         }

@@ -115,7 +115,7 @@ object VmManager {
               -boot order=c \
               -netdev tap,id=lan,ifname=taplan0,script=no,downscript=no \
               -device rtl8139,netdev=lan,mac=08:00:27:CF:84:C0 \
-              -netdev user,id=wan,hostfwd=tcp::8728-:8728,hostfwd=tcp::8291-:8291,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21 \
+              -netdev user,id=wan,hostfwd=tcp::8728-:8728,hostfwd=tcp::8291-:8291,hostfwd=tcp::8080-:80,hostfwd=tcp::2121-:21,hostfwd=udp::1616-:161 \
               -device rtl8139,netdev=wan,mac=52:54:00:12:34:57 \
               -display none \
               -qmp tcp:127.0.0.1:$QMP_PORT,server,nowait \
@@ -303,6 +303,25 @@ object VmManager {
         }
         val all = RootShell.run("ip route show table all").second
         return Regex("default[^\\n]*dev\\s+((?:rmnet|ccmni)\\w*)").find(all)?.groupValues?.get(1)
+    }
+
+    /**
+     * أندرويد بيعيد إدخال قاعدة NFQUEUE فوق قواعدنا من وقت لآخر، وده بيجمّد ترافيك العملاء.
+     * بنتأكد إن قاعدتي ACCEPT بتوعنا هما أول قاعدتين في FORWARD، وإلا نعيدهم فوق.
+     */
+    fun ensureForwardAccepts() {
+        try {
+            val out = RootShell.run("iptables -L FORWARD -n").second
+            val lines = out.lines().filter { it.isNotBlank() }
+            val firstTwo = lines.drop(2).take(2)
+            if (firstTwo.any { it.startsWith("NFQUEUE") }) {
+                RootShell.runOk("iptables -D FORWARD -i swlan0 -o taplan0 -j ACCEPT")
+                RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
+                RootShell.runOk("iptables -I FORWARD 1 -i taplan0 -o swlan0 -j ACCEPT")
+                RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -o taplan0 -j ACCEPT")
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun startDhcpRelayWithDnsmasqKill() {
@@ -683,6 +702,23 @@ object VmManager {
                 "${RootShell.q("$TMP_DIR/disk.raw")} ${RootShell.q("$TMP_DIR/disk.qcow2")}"
         )
         RootShell.runOk("cp ${RootShell.q("$TMP_DIR/disk.qcow2")} ${RootShell.q(diskFile(context).absolutePath)}")
+    }
+
+    /** لقطة شاشة كونسول المحاكي الحالية (لصفحة المحاكي في الواجهة). */
+    fun screendump(context: Context): File? {
+        val f = File(context.filesDir, "console.ppm")
+        runCatching { f.delete() }
+        return if (qmpHuman("screendump ${f.absolutePath}") && f.exists()) f else null
+    }
+
+    /** كتابة نص في كونسول المحاكي مع Enter (للأوامر من صفحة المحاكي). */
+    fun typeCommand(text: String) {
+        qmpType(text + "\n")
+    }
+
+    /** مفتاح خاص في الكونسول مثل ret أو ctrl-c أو up/down. */
+    fun sendKey(key: String) {
+        qmpHuman("sendkey $key")
     }
 
     /** تجهيز نسخة مايكروتك مضافة حديثًا للتشغيل: شبكة + هوتسبوت + API من الكونسول، وبعدين إقفال نضيف. */

@@ -3,6 +3,8 @@ package com.mikrotikvm.app
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +17,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.widget.Toast
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +27,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -46,9 +50,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.OpenInNew
@@ -58,6 +64,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Router
@@ -102,7 +109,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
@@ -287,6 +296,7 @@ private data class S(
     val subtitle: String,
     val tabControl: String,
     val tabStatus: String,
+    val tabConsole: String,
     val tabWeb: String,
     val tabSettings: String,
     val stopped: String,
@@ -468,6 +478,14 @@ private data class S(
     val webMobile: String,
     val needFileFirst: String,
     val mustBeMikroTik: String,
+    val keyboardLabel: String,
+    val sendCmd: String,
+    val typeHint: String,
+    val copyLog: String,
+    val logCopied: String,
+    val consoleCmd: String,
+    val clientJoined: String,
+    val clientLeft: String,
 )
 
 private val ArStrings = S(
@@ -475,6 +493,7 @@ private val ArStrings = S(
     subtitle = "RouterOS جوه QEMU على الموبايل — التحكم عن طريق API المايكروتك",
     tabControl = "التحكم",
     tabStatus = "المايكروتك",
+    tabConsole = "المحاكي",
     tabWeb = "الويب",
     tabSettings = "الإعدادات",
     stopped = "المحاكي متوقف",
@@ -656,6 +675,14 @@ private val ArStrings = S(
     webMobile = "وضع الموبايل",
     needFileFirst = "اختر الملف الأول",
     mustBeMikroTik = "الملف ده مش نسخة مايكروتك مدعومة — يجب اختيار نسخة مايكروتك x86 مدعومة (من 4.10 إلى 6.49+).",
+    keyboardLabel = "لوحة المفاتيح",
+    sendCmd = "إرسال",
+    typeHint = "اكتب أمر المايكروتك هنا...",
+    copyLog = "نسخ السجل",
+    logCopied = "اتنسخ السجل ✅",
+    consoleCmd = "أمر كونسول",
+    clientJoined = "دخل عميل الهوتسبوت",
+    clientLeft = "خرج عميل الهوتسبوت",
 )
 
 private val EnStrings = S(
@@ -663,6 +690,7 @@ private val EnStrings = S(
     subtitle = "RouterOS inside QEMU on the phone — control via the MikroTik API",
     tabControl = "Control",
     tabStatus = "MikroTik",
+    tabConsole = "Emulator",
     tabWeb = "Web",
     tabSettings = "Settings",
     stopped = "Emulator stopped",
@@ -844,11 +872,20 @@ private val EnStrings = S(
     webMobile = "Mobile mode",
     needFileFirst = "Pick a file first",
     mustBeMikroTik = "This file is not a supported MikroTik image — you must pick a supported x86 MikroTik version (4.10 to 6.49+).",
+    keyboardLabel = "Keyboard",
+    sendCmd = "Send",
+    typeHint = "Type a MikroTik command here...",
+    copyLog = "Copy log",
+    logCopied = "Log copied ✅",
+    consoleCmd = "Console command",
+    clientJoined = "Hotspot client joined",
+    clientLeft = "Hotspot client left",
 )
 
 private enum class Tab(val icon: ImageVector) {
     CONTROL(Icons.Filled.PowerSettingsNew),
     STATUS(Icons.Filled.Router),
+    CONSOLE(Icons.Filled.Terminal),
     WEB(Icons.Filled.Language),
     SETTINGS(Icons.Filled.Settings),
 }
@@ -958,6 +995,12 @@ private fun App(
 
     var deviceStats by remember { mutableStateOf<DeviceStats?>(null) }
     var lastApTryMs by remember { mutableStateOf(0L) }
+    var ifaceSpeeds by remember { mutableStateOf<Map<String, Pair<Double, Double>>>(emptyMap()) }
+    var ifacePrev by remember { mutableStateOf<Map<String, Pair<Long, Long>>>(emptyMap()) }
+    var ifacePrevMs by remember { mutableStateOf(0L) }
+    var prevActiveUsers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lastPollMs by remember { mutableStateOf(0L) }
+    var snmpEnableTried by remember { mutableStateOf(false) }
 
     var profiles by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
     var activeProfileName by remember { mutableStateOf<String?>(null) }
@@ -1017,6 +1060,7 @@ private fun App(
                             }
                         }
                         settingsMsg = s.backupDone
+                        logEvent(s.backupDone)
                     }
                 } catch (e: Exception) {
                     settingsMsg = s.apiErrorPrefix + (e.message ?: "")
@@ -1037,6 +1081,7 @@ private fun App(
                         VmManager.restoreDiskFromFile(context, tmp)
                     }
                     settingsMsg = s.restoreDone
+                    logEvent(s.restoreDone)
                 } catch (e: Exception) {
                     settingsMsg = s.apiErrorPrefix + (e.message ?: "")
                 }
@@ -1046,6 +1091,41 @@ private fun App(
 
     fun refreshVmStatus() {
         scope.launch { vmRunning = withContext(Dispatchers.IO) { VmManager.isRunning() } }
+    }
+
+    /** سرعة كل واجهة من فرق عدادات rx/tx بين قراءتين متتاليتين. */
+    fun computeSpeeds(totals: Map<String, Pair<Long, Long>>) {
+        if (totals.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val prev = ifacePrev
+        val prevT = ifacePrevMs
+        val speeds = mutableMapOf<String, Pair<Double, Double>>()
+        for ((name, tot) in totals) {
+            val p = prev[name]
+            if (p != null && prevT > 0 && now > prevT) {
+                val dt = (now - prevT) / 1000.0
+                val drx = (tot.first - p.first).coerceAtLeast(0L) / dt
+                val dtx = (tot.second - p.second).coerceAtLeast(0L) / dt
+                speeds[name] = drx to dtx
+            }
+        }
+        ifacePrev = totals
+        ifacePrevMs = now
+        ifaceSpeeds = speeds
+    }
+
+    /** بيرجع true لو النسخة بترجع عدادات في الـ API (5.x/6.x) — القدامى بيحتاجوا SNMP. */
+    fun updateSpeeds(rows: List<Map<String, String>>): Boolean {
+        val totals = mutableMapOf<String, Pair<Long, Long>>()
+        for (r in rows) {
+            val name = r["name"] ?: continue
+            val rx = r["rx-byte"]?.toLongOrNull() ?: continue
+            val tx = r["tx-byte"]?.toLongOrNull() ?: continue
+            totals[name] = rx to tx
+        }
+        if (totals.isEmpty()) return false
+        computeSpeeds(totals)
+        return true
     }
 
     fun fetchApi() {
@@ -1065,6 +1145,7 @@ private fun App(
                 }
                 resource = data.first
                 interfaces = data.second
+                updateSpeeds(data.second)
                 deviceStats = withContext(Dispatchers.IO) { VmManager.deviceStats(context) }
             } catch (e: Exception) {
                 apiError = e.message ?: "API"
@@ -1169,6 +1250,7 @@ private fun App(
                 prefs.edit().putString("hs_template", "hotspot").apply()
                 currentSlot = "hotspot"
                 templateMsg = s.templateRestored
+                logEvent(s.templateRestored)
             } catch (e: Exception) {
                 templateMsg = s.templateFailed + (e.message ?: "")
             }
@@ -1386,6 +1468,74 @@ private fun App(
                 if (running && tab == Tab.STATUS) {
                     deviceStats = withContext(Dispatchers.IO) { VmManager.deviceStats(context) }
                 }
+                // استطلاع دوري من الروتر: سرعات الواجهات + تنبيهات دخول/خروج عملاء الهوتسبوت في السجل
+                if (running && guestReady) {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastPollMs > 10_000) {
+                        lastPollMs = nowMs
+                        scope.launch {
+                            try {
+                                val polled = withContext(Dispatchers.IO) {
+                                    MikroApi(
+                                        user = adminUser.ifBlank { "admin" },
+                                        password = effectivePass(),
+                                        connectTimeoutMs = 3000,
+                                        readTimeoutMs = 6000,
+                                    ).use { api ->
+                                        api.login()
+                                        val ifs = runCatching { api.command("/interface/print") }
+                                            .getOrDefault(emptyList())
+                                        val act = runCatching { api.command("/ip/hotspot/active/print") }
+                                            .getOrDefault(emptyList())
+                                        ifs to act
+                                    }
+                                }
+                                interfaces = polled.first
+                                if (!updateSpeeds(polled.first)) {
+                                    val snmpTotals = withContext(Dispatchers.IO) { SnmpClient.fetchCounters() }
+                                    if (snmpTotals.isNotEmpty()) {
+                                        computeSpeeds(snmpTotals)
+                                    } else if (!snmpEnableTried) {
+                                        snmpEnableTried = true
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                MikroApi(
+                                                    user = adminUser.ifBlank { "admin" },
+                                                    password = effectivePass(),
+                                                    connectTimeoutMs = 3000,
+                                                    readTimeoutMs = 6000,
+                                                ).use { api ->
+                                                    api.login()
+                                                    runCatching { api.command("/snmp/set", "=enabled=yes") }
+                                                    runCatching {
+                                                        api.command(
+                                                            "/snmp/community/add",
+                                                            "=name=public",
+                                                            "=address=0.0.0.0/0",
+                                                            "=read-access=yes",
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                val nowSet = polled.second.mapNotNull { it["user"] }.toSet()
+                                polled.second.forEach { row ->
+                                    val u = row["user"] ?: return@forEach
+                                    if (u !in prevActiveUsers) {
+                                        logEvent("${s.clientJoined}: $u (${row["address"] ?: ""})")
+                                    }
+                                }
+                                prevActiveUsers.forEach { u ->
+                                    if (u !in nowSet) logEvent("${s.clientLeft}: $u")
+                                }
+                                prevActiveUsers = nowSet
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
                 if (running && autoAp && !apUp && busy == null) {
                     val now = System.currentTimeMillis()
                     if (now - lastApTryMs > 30_000) {
@@ -1393,6 +1543,11 @@ private fun App(
                         scope.launch {
                             withContext(Dispatchers.IO) { VmManager.ensureSoftAp(context, ssid) }
                         }
+                    }
+                }
+                if (running) {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { VmManager.ensureForwardAccepts() }
                     }
                 }
             } else {
@@ -1526,6 +1681,7 @@ private fun App(
                 )
                 Tab.STATUS -> StatusTab(
                     s, resource, interfaces, apiError, apiBusy, deviceStats,
+                    speeds = ifaceSpeeds,
                     currentSlot = currentSlot,
                     templateMsg = templateMsg,
                     vmRunning = vmRunning,
@@ -1533,6 +1689,21 @@ private fun App(
                     onRestoreDefault = { restoreDefaultTemplate() },
                     onUploadZip = { zipLauncher.launch("*/*") },
                 ) { fetchApi() }
+                Tab.CONSOLE -> ConsoleTab(
+                    s = s,
+                    vmRunning = vmRunning,
+                    onCommand = { txt ->
+                        logEvent("${s.consoleCmd}: $txt")
+                        scope.launch {
+                            withContext(Dispatchers.IO) { VmManager.typeCommand(txt) }
+                        }
+                    },
+                    onKey = { key ->
+                        scope.launch {
+                            withContext(Dispatchers.IO) { VmManager.sendKey(key) }
+                        }
+                    },
+                )
                 Tab.WEB -> WebTab(s)
                 Tab.SETTINGS -> SettingsTab(
                     s = s,
@@ -1540,7 +1711,7 @@ private fun App(
                     themeMode = themeMode, onThemeMode = setThemeMode,
                     dynamic = dynamic, onDynamic = setDynamic,
                     ramMb = ramMb,
-                    onRam = { ramMb = it; prefs.edit().putInt("vm_ram", it).apply() },
+                    onRam = { ramMb = it; prefs.edit().putInt("vm_ram", it).apply(); logEvent("${s.ramLabel}: $it MB") },
                     autoAp = autoAp,
                     onAutoAp = { autoAp = it; prefs.edit().putBoolean("vm_autoap", it).apply() },
                     apBand = apBand,
@@ -1649,6 +1820,7 @@ private fun App(
                                 }
                                 prefs.edit().putBoolean("vm_dhcp_mikro", true).apply()
                                 settingsMsg = s.applied
+                                logEvent(s.dhcpEnable)
                             } catch (e: Exception) {
                                 settingsMsg = s.apiErrorPrefix + (e.message ?: "")
                             }
@@ -1684,6 +1856,7 @@ private fun App(
 private fun tabLabel(s: S, t: Tab): String = when (t) {
     Tab.CONTROL -> s.tabControl
     Tab.STATUS -> s.tabStatus
+    Tab.CONSOLE -> s.tabConsole
     Tab.WEB -> s.tabWeb
     Tab.SETTINGS -> s.tabSettings
 }
@@ -1914,6 +2087,7 @@ private fun ControlTab(
     onStop: () -> Unit,
     apUp: Boolean,
 ) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     LaunchedEffect(events.size) {
         if (events.isNotEmpty()) listState.animateScrollToItem(events.size - 1)
@@ -2055,6 +2229,13 @@ private fun ControlTab(
                         s.liveLogTitle, style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                     )
+                    IconButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("vm-log", events.joinToString("\n")))
+                        Toast.makeText(context, s.logCopied, Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = s.copyLog)
+                    }
                     IconButton(onClick = onClearEvents) {
                         Icon(Icons.Filled.Clear, contentDescription = s.clearLog)
                     }
@@ -2097,6 +2278,7 @@ private fun StatusTab(
     apiError: String?,
     apiBusy: Boolean,
     stats: DeviceStats?,
+    speeds: Map<String, Pair<Double, Double>>,
     currentSlot: String,
     templateMsg: String?,
     vmRunning: Boolean,
@@ -2158,9 +2340,10 @@ private fun StatusTab(
         }
         Text(s.interfaces, style = MaterialTheme.typography.titleSmall)
         interfaces.forEach { row ->
+            val sp = speeds[row["name"]]
             Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                 Text(
-                    "${row["name"] ?: "?"} • ↓${row["rx-byte"] ?: "0"} • ↑${row["tx-byte"] ?: "0"}",
+                    "${row["name"] ?: "?"} • ↓${fmtSpeed(sp?.first)} • ↑${fmtSpeed(sp?.second)}",
                     Modifier.padding(10.dp),
                 )
             }
@@ -2423,6 +2606,142 @@ private fun UsersTab(
                 TextButton(onClick = { profileToDelete = null }) { Text(s.cancel) }
             },
         )
+    }
+}
+
+/** فك صورة PPM (سcreendump من QMP) إلى Bitmap لعرضها في صفحة المحاكي. */
+private fun decodePpm(file: java.io.File): android.graphics.Bitmap? {
+    return try {
+        val bytes = file.readBytes()
+        var idx = 0
+        val toks = mutableListOf<String>()
+        while (toks.size < 4 && idx < bytes.size) {
+            val b = bytes[idx].toInt() and 0xFF
+            if (b == 35) {
+                while (idx < bytes.size && bytes[idx] != 10.toByte()) idx++
+                continue
+            }
+            if (b == 9 || b == 10 || b == 13 || b == 32) {
+                idx++
+                continue
+            }
+            val start = idx
+            while (idx < bytes.size) {
+                val c = bytes[idx].toInt() and 0xFF
+                if (c == 9 || c == 10 || c == 13 || c == 32) break
+                idx++
+            }
+            toks.add(String(bytes, start, idx - start, Charsets.US_ASCII))
+        }
+        if (toks.size < 4 || toks[0] != "P6") return null
+        val w = toks[1].toInt()
+        val h = toks[2].toInt()
+        idx++ // مسافة واحدة بعد maxval
+        val pixels = IntArray(w * h)
+        var p = 0
+        while (p < w * h) {
+            val o = idx + p * 3
+            if (o + 2 >= bytes.size) break
+            val r = bytes[o].toInt() and 0xFF
+            val g = bytes[o + 1].toInt() and 0xFF
+            val b = bytes[o + 2].toInt() and 0xFF
+            pixels[p] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            p++
+        }
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+        bmp
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@Composable
+private fun ConsoleTab(
+    s: S,
+    vmRunning: Boolean,
+    onCommand: (String) -> Unit,
+    onKey: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var bmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var showKeyboard by remember { mutableStateOf(false) }
+    var cmdText by remember { mutableStateOf("") }
+    LaunchedEffect(vmRunning) {
+        if (!vmRunning) {
+            bmp = null
+            return@LaunchedEffect
+        }
+        onKey("ret") // تصحية شاشة الكونسول بعد الخمول
+        var tick = 0
+        while (true) {
+            val f = withContext(Dispatchers.IO) { VmManager.screendump(context) }
+            if (f != null) {
+                val b = withContext(Dispatchers.IO) { decodePpm(f) }
+                if (b != null) bmp = b
+            }
+            tick++
+            if (tick % 40 == 0) onKey("ret")
+            delay(1500)
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bitmap = bmp
+            if (bitmap != null) {
+                Image(
+                    bitmap.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            } else if (vmRunning) {
+                CircularProgressIndicator()
+            } else {
+                Text(s.stopped, color = Color.White)
+            }
+        }
+        if (showKeyboard && vmRunning) {
+            Row(
+                Modifier.padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = cmdText, onValueChange = { cmdText = it },
+                    label = { Text(s.typeHint) },
+                    modifier = Modifier.weight(1f), singleLine = true,
+                )
+                Button(onClick = {
+                    if (cmdText.isNotBlank()) {
+                        onCommand(cmdText)
+                        cmdText = ""
+                    }
+                }) { Text(s.sendCmd) }
+            }
+            Row(
+                Modifier.padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedButton(onClick = { onKey("ret") }) { Text("Enter") }
+                OutlinedButton(onClick = { onKey("ctrl-c") }) { Text("Ctrl+C") }
+                OutlinedButton(onClick = { onKey("tab") }) { Text("Tab") }
+                OutlinedButton(onClick = { onKey("up") }) { Text("↑") }
+                OutlinedButton(onClick = { onKey("down") }) { Text("↓") }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { showKeyboard = !showKeyboard },
+            enabled = vmRunning,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) {
+            Icon(Icons.Filled.Keyboard, contentDescription = null)
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Text(s.keyboardLabel)
+        }
     }
 }
 
@@ -2721,6 +3040,15 @@ private fun KvCard(pairs: List<Pair<String, String>>) {
                 }
             }
         }
+    }
+}
+
+private fun fmtSpeed(bytesPerSec: Double?): String {
+    val b = bytesPerSec ?: return "—"
+    return when {
+        b < 1024 -> "${b.toInt()} B/s"
+        b < 1024 * 1024 -> "%.1f KB/s".format(b / 1024)
+        else -> "%.2f MB/s".format(b / (1024 * 1024))
     }
 }
 

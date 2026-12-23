@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.BatteryManager
@@ -124,6 +126,26 @@ private fun fmtBytes(v: String?): String {
         n < 1024 * 1024 -> "${n / 1024} KB"
         else -> String.format(java.util.Locale.US, "%.1f MB", n / 1048576.0)
     }
+}
+
+private fun displayNameOf(ctx: Context, uri: Uri): String {
+    var name = ""
+    try {
+        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) name = c.getString(i) ?: ""
+            }
+        }
+    } catch (_: Exception) {
+    }
+    return name
+}
+
+/** يستخرج الإصدار الرئيسي (2,3,4,5,6...) من اسم الملف مثل mikrotik-4.17.iso */
+private fun parseMajor(name: String): Int {
+    val m = Regex("""(\d+)\.(\d+)""").find(name) ?: return 0
+    return m.groupValues[1].toIntOrNull() ?: 0
 }
 
 private data class BattInfo(val pct: Int, val charging: Boolean, val thermal: Int)
@@ -1028,7 +1050,8 @@ private fun App(
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         tmp.outputStream().use { inp.copyTo(it) }
                     }
-                    VmManager.prepareIsoInstall(context, tmp)
+                    val major = parseMajor(displayNameOf(context, uri))
+                    VmManager.prepareIsoInstall(context, tmp, major)
                 }
                 busy = null
                 diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
@@ -1046,7 +1069,8 @@ private fun App(
                     context.contentResolver.openInputStream(uri)?.use { inp ->
                         tmp.outputStream().use { inp.copyTo(it) }
                     }
-                    VmManager.importDisk(context, tmp)
+                    val major = parseMajor(displayNameOf(context, uri))
+                    VmManager.importDisk(context, tmp, major)
                 }
                 busy = null
                 diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }

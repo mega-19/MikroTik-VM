@@ -89,6 +89,12 @@ object VmManager {
         RootShell.runOk("chmod 755 ${RootShell.q(tmpBin)}")
     }
 
+    /** نسخ RouterOS القديمة (2.x–4.x) محتاجة ماكينة ومعالج من عصرها وإلا النواة بتقع. */
+    private fun machineArgs(context: Context): String {
+        val major = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getInt("disk_major", 0)
+        return if (major in 2..4) "-machine pc-i440fx-5.2 -cpu pentium3 " else ""
+    }
+
     private fun writeRunScript(context: Context, ramMb: Int = 512) {
         val script = File(context.filesDir, "run.sh")
         script.writeText(
@@ -98,7 +104,7 @@ object VmManager {
             export HOME=$TMP_DIR
             exec $TMP_DIR/usr/bin/qemu-system-i386 \
               -L $TMP_DIR/usr/share/qemu \
-              -m $ramMb \
+              ${machineArgs(context)}-m $ramMb \
               -drive file=$TMP_DIR/disk.qcow2,format=qcow2,if=ide,index=0 \
               -boot order=c \
               -netdev tap,id=lan,ifname=taplan0,script=no,downscript=no \
@@ -276,16 +282,16 @@ object VmManager {
         return RootShell.fileExists("$TMP_DIR/disk.qcow2")
     }
 
-    /** تجهيز تثبيت ISO: نسخ الـ ISO وتهيئة قرص فاضي جديد. */
-    fun prepareIsoInstall(context: Context, isoSrc: File): Boolean {
+    /** تجهيز تثبيت ISO: نسخ الـ ISO وحفظ إصدارها (التثبيت نفسه بيحصل على قرص raw — أنسب للنسخ القديمة). */
+    fun prepareIsoInstall(context: Context, isoSrc: File, major: Int = 0): Boolean {
         return try {
             isoSrc.copyTo(File(context.filesDir, "input.iso"), overwrite = true)
-            context.assets.open("empty-disk.qcow2").use { inp ->
-                diskFile(context).outputStream().use { inp.copyTo(it) }
-            }
+            diskFile(context).delete()
             context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
-                .putBoolean("provisioned_v1", false).apply()
-            RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")}")
+                .putBoolean("provisioned_v1", false)
+                .putInt("disk_major", major)
+                .apply()
+            RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")} ${RootShell.q("$TMP_DIR/disk.raw")}")
             true
         } catch (e: Exception) {
             Log.e("VmManager", "prepareIsoInstall failed", e)
@@ -294,7 +300,7 @@ object VmManager {
     }
 
     /** استيراد قرص جاهز: qcow2 بيتنسخ زي ما هو، وVDI بيتحوّل بـ qemu-img. */
-    fun importDisk(context: Context, src: File): Boolean {
+    fun importDisk(context: Context, src: File, major: Int = 0): Boolean {
         return try {
             val header = ByteArray(512)
             FileInputStream(src).use { it.read(header) }
@@ -318,7 +324,9 @@ object VmManager {
             }
             if (ok) {
                 context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
-                    .putBoolean("provisioned_v1", false).apply()
+                    .putBoolean("provisioned_v1", false)
+                    .putInt("disk_major", major)
+                    .apply()
                 RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")}")
             }
             ok && dest.exists() && dest.length() > 0
@@ -535,8 +543,8 @@ object VmManager {
             export HOME=$TMP_DIR
             exec $TMP_DIR/usr/bin/qemu-system-i386 \
               -L $TMP_DIR/usr/share/qemu \
-              -m $ramMb \
-              -drive file=$TMP_DIR/disk.qcow2,format=qcow2,if=ide,index=0 \
+              ${machineArgs(context)}-m $ramMb \
+              -drive file=$TMP_DIR/disk.raw,format=raw,if=ide,index=0 \
               -drive file=$TMP_DIR/input.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on \
               -boot order=d \
               -netdev user,id=lan \
@@ -561,6 +569,9 @@ object VmManager {
         if (!RootShell.fileExists(isoTmp.absolutePath)) {
             RootShell.runOk("cp ${RootShell.q(isoSrc.absolutePath)} ${RootShell.q(isoTmp.absolutePath)}")
         }
+        // التثبيت على قرص raw الأول (مثبتات قديمة بتفشل في تقسيم qcow2) وبعدين يتحول
+        RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.raw")}")
+        RootShell.runOk("LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img create -f raw ${RootShell.q("$TMP_DIR/disk.raw")} 512M")
         writeInstallScript(context, ramMb)
         progress("تثبيت المايكروتك من ISO (كام دقيقة)...")
         if (!launchScript("run-install.sh", "install.log")) return
@@ -579,6 +590,10 @@ object VmManager {
             pidNumber()?.let { RootShell.runOk("kill $it") }
             waitPidGone(10)
         }
+        RootShell.runOk(
+            "LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img convert -f raw -O qcow2 " +
+                "${RootShell.q("$TMP_DIR/disk.raw")} ${RootShell.q("$TMP_DIR/disk.qcow2")}"
+        )
         RootShell.runOk("cp ${RootShell.q("$TMP_DIR/disk.qcow2")} ${RootShell.q(diskFile(context).absolutePath)}")
     }
 
@@ -614,52 +629,76 @@ object VmManager {
         }
     }
 
-    private fun ppmHash(file: File): Long? {
+    /** هاش الصورة + هل النص المضيء فوق بس (شاشة دخول) ولا فيه نص في النص/التحت (شاشات إقلاع وسيطة). */
+    private fun ppmStats(file: File): Pair<Long, Boolean>? {
         return try {
             val bytes = file.readBytes()
             var idx = 0
-            var tokens = 0
-            while (tokens < 4 && idx < bytes.size) {
-                while (idx < bytes.size && bytes[idx].toInt() in 9..13 + 19) {
-                    if (bytes[idx] == '#'.code.toByte()) {
-                        while (idx < bytes.size && bytes[idx] != '\n'.code.toByte()) idx++
-                    } else {
-                        idx++
+            val toks = mutableListOf<String>()
+            while (toks.size < 4 && idx < bytes.size) {
+                val b = bytes[idx].toInt() and 0xFF
+                if (b == 35) { // تعليق '#'
+                    while (idx < bytes.size && bytes[idx] != 10.toByte()) idx++
+                    continue
+                }
+                if (b == 9 || b == 10 || b == 13 || b == 32) { idx++; continue }
+                val start = idx
+                while (idx < bytes.size) {
+                    val c = bytes[idx].toInt() and 0xFF
+                    if (c == 9 || c == 10 || c == 13 || c == 32) break
+                    idx++
+                }
+                toks.add(String(bytes, start, idx - start, Charsets.US_ASCII))
+            }
+            if (toks.size < 4) return null
+            val w = toks[1].toIntOrNull() ?: return null
+            val hgt = toks[2].toIntOrNull() ?: return null
+            idx++ // مسافة واحدة بعد maxval
+            var hash = 0L
+            var topBright = 0
+            var belowBright = 0
+            var sampled = 0
+            for (y in 0 until hgt) {
+                val rowOff = idx + y * w * 3
+                if (rowOff + 2 >= bytes.size) break
+                for (x in 0 until w) {
+                    val o = rowOff + x * 3
+                    if (o + 2 >= bytes.size) break
+                    val r = bytes[o].toInt() and 0xFF
+                    val g = bytes[o + 1].toInt() and 0xFF
+                    val bb = bytes[o + 2].toInt() and 0xFF
+                    sampled++
+                    if (sampled % 997 == 0) hash = hash * 31 + r + g * 256 + bb
+                    if (maxOf(r, g, bb) > 200) {
+                        if (y < 60) topBright++ else if (y >= 100) belowBright++
                     }
                 }
-                while (idx < bytes.size && bytes[idx].toInt() !in 9..13 + 19) idx++
-                tokens++
             }
-            if (tokens < 4) return null
-            var h = 0L
-            var i = idx
-            while (i < bytes.size) {
-                h = h * 31 + bytes[i].toInt()
-                i += 997
-            }
-            h
+            hash to (topBright > 80 && belowBright < 30)
         } catch (_: Exception) {
             null
         }
     }
 
-    /** يستنى لحد ما شاشة الكونسول تستقر (شاشة الدخول) بدل وقت ثابت — أبطأ/أسرع حسب الجهاز. */
+    /** يستنى لحد ما شاشة الكونسول تستقر على شكل شاشة الدخول (نص فوق بس) بدل وقت ثابت. */
     private fun waitForLoginPrompt(context: Context, maxSec: Int): Boolean {
         val shot = File(context.filesDir, "prov-screen.ppm")
         var prevHash: Long? = null
         var stable = 0
+        var lastTopOnly = false
         var waited = 0
         while (waited < maxSec) {
             Thread.sleep(5000); waited += 5
             runCatching { shot.delete() }
             if (!qmpHuman("screendump ${shot.absolutePath}")) continue
             if (!shot.exists()) continue
-            val hash = ppmHash(shot) ?: continue
+            val (hash, topOnly) = ppmStats(shot) ?: continue
+            lastTopOnly = topOnly
             if (hash == prevHash) stable++ else stable = 0
             prevHash = hash
-            if (stable >= 2) return true
+            if (stable >= 2 && topOnly) return true
         }
-        return stable >= 1
+        return stable >= 1 && lastTopOnly
     }
 
     private fun provisionGuest(

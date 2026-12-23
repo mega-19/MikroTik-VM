@@ -319,6 +319,13 @@ private data class S(
     val templateFailed: String,
     val dhcpEnable: String,
     val dhcpHint: String,
+    val setupTitle: String,
+    val setupHint: String,
+    val pickIso: String,
+    val pickDisk: String,
+    val adminUserLabel: String,
+    val apRunning: String,
+    val apStopped: String,
 )
 
 private val ArStrings = S(
@@ -466,6 +473,13 @@ private val ArStrings = S(
     templateFailed = "فشل تطبيق صفحة الدخول: ",
     dhcpEnable = "تفعيل DHCP من المايكروتك",
     dhcpHint = "بيوزع العناوين من المايكروتك نفسه عن طريق المرحّل — dnsmasq بتاع أندرويد بيقف وقت التشغيل. محتاج باسورد الأدمن الصح في خانة الباسورد فوق.",
+    setupTitle = "إعداد أول مرة — اختر نسخة المايكروتك",
+    setupHint = "التطبيق من غير نسخة مايكروتك مدمجة. اختر ملف ISO للتثبيت التلقائي، أو قرص جاهز (qcow2/vdi)، واكتب بيانات الدخول — التطبيق هيجهّزها للتشغيل على طول.",
+    pickIso = "اختيار ملف ISO",
+    pickDisk = "اختيار قرص جاهز",
+    adminUserLabel = "اسم مستخدم المايكروتك",
+    apRunning = "الهوتسبوت شغال",
+    apStopped = "الهوتسبوت واقف",
 )
 
 private val EnStrings = S(
@@ -613,6 +627,13 @@ private val EnStrings = S(
     templateFailed = "Failed to apply the login page: ",
     dhcpEnable = "Enable DHCP on the MikroTik",
     dhcpHint = "Distributes addresses from the MikroTik itself via the relay — Android dnsmasq stops while running. Needs the correct admin password above.",
+    setupTitle = "First-time setup — choose a MikroTik image",
+    setupHint = "The app ships without a MikroTik image. Pick an ISO for automatic installation, or a ready disk (qcow2/vdi), and enter the login credentials — the app will prepare it to run right away.",
+    pickIso = "Pick an ISO file",
+    pickDisk = "Pick a ready disk",
+    adminUserLabel = "MikroTik username",
+    apRunning = "Hotspot is on",
+    apStopped = "Hotspot is off",
 )
 
 private enum class Tab(val icon: ImageVector) {
@@ -684,6 +705,10 @@ private fun App(
     var logText by remember { mutableStateOf("") }
     var rootOk by remember { mutableStateOf<Boolean?>(null) }
     var ssid by remember { mutableStateOf(prefs.getString("ssid", "MiniTest")?.ifBlank { "MiniTest" } ?: "MiniTest") }
+    var adminUser by remember { mutableStateOf(prefs.getString("admin_user", "admin")?.ifBlank { "admin" } ?: "admin") }
+    var apUp by remember { mutableStateOf(false) }
+    var diskReady by remember { mutableStateOf(false) }
+    var setupMsg by remember { mutableStateOf<String?>(null) }
     var adminPass by remember {
         mutableStateOf(prefs.getString("admin_pass", "test1234")?.ifBlank { "test1234" } ?: "test1234")
     }
@@ -812,7 +837,7 @@ private fun App(
         scope.launch {
             try {
                 val data = withContext(Dispatchers.IO) {
-                    MikroApi(password = effectivePass()).use { api ->
+                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         Triple(
                             api.command("/system/resource/print").firstOrNull(),
@@ -825,7 +850,7 @@ private fun App(
                 interfaces = data.second
                 clients = data.third
                 users = withContext(Dispatchers.IO) {
-                    MikroApi(password = effectivePass()).use { api ->
+                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         api.command("/ip/hotspot/user/print")
                     }
@@ -843,7 +868,7 @@ private fun App(
         scope.launch {
             try {
                 val data = withContext(Dispatchers.IO) {
-                    MikroApi(password = effectivePass()).use { api ->
+                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         val profs = api.command("/ip/hotspot/profile/print")
                         val hs = api.command("/ip/hotspot/print").firstOrNull()
@@ -863,7 +888,7 @@ private fun App(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    MikroApi(password = effectivePass()).use { api ->
+                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         try {
                             api.command("/ip/service/set", "=name=ftp", "=disabled=no")
@@ -911,7 +936,7 @@ private fun App(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    MikroApi(password = effectivePass()).use { api ->
+                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                         val profName = hs?.get("profile") ?: "hs-profile"
@@ -960,7 +985,7 @@ private fun App(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    MikroApi(password = effectivePass()).use { api ->
+                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                         if (hs != null) {
@@ -984,9 +1009,46 @@ private fun App(
         }
     }
 
+    val isoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                busy = s.pickIso + "..."
+                val ok = withContext(Dispatchers.IO) {
+                    val tmp = java.io.File(context.cacheDir, "picked.iso")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        tmp.outputStream().use { inp.copyTo(it) }
+                    }
+                    VmManager.prepareIsoInstall(context, tmp)
+                }
+                busy = null
+                diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
+                setupMsg = if (ok) s.saved else s.apiErrorPrefix + "ISO"
+            }
+        }
+    }
+
+    val diskPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                busy = s.pickDisk + "..."
+                val ok = withContext(Dispatchers.IO) {
+                    val tmp = java.io.File(context.cacheDir, "import-disk.bin")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        tmp.outputStream().use { inp.copyTo(it) }
+                    }
+                    VmManager.importDisk(context, tmp)
+                }
+                busy = null
+                diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
+                setupMsg = if (ok) s.saved else s.apiErrorPrefix + "disk"
+            }
+        }
+    }
+
     fun startVmAction() {
         if (busy != null || vmRunning) return
-        prefs.edit().putString("ssid", ssid).putString("admin_pass", adminPass).apply()
+        prefs.edit().putString("ssid", ssid).putString("admin_pass", adminPass)
+            .putString("admin_user", adminUser).apply()
         guestReady = false
         bootStartMs = System.currentTimeMillis()
         bootElapsedSec = 0
@@ -994,7 +1056,10 @@ private fun App(
         scope.launch {
             val ok = try {
                 withContext(Dispatchers.IO) {
-                    VmManager.startVm(context, ssid, ramMb, autoAp) { msg -> busy = msg }
+                    VmManager.startVm(
+                        context, ssid, ramMb, autoAp,
+                        adminUser.ifBlank { "admin" }, effectivePass(),
+                    ) { msg -> busy = msg }
                 }
             } catch (e: Exception) {
                 logText = s.errorPrefix + (e.message ?: "")
@@ -1009,6 +1074,8 @@ private fun App(
 
     LaunchedEffect(Unit) {
         ensureNotifChannel()
+        diskReady = withContext(Dispatchers.IO) { VmManager.hasDisk(context) }
+        apUp = withContext(Dispatchers.IO) { VmManager.softApUpDirect() }
         rootOk = withContext(Dispatchers.IO) { RootShell.isRoot() }
         filesReady = withContext(Dispatchers.IO) {
             java.io.File(context.filesDir, "vmroot/.extract-ok").exists()
@@ -1023,6 +1090,7 @@ private fun App(
             filesReady = withContext(Dispatchers.IO) {
                 java.io.File(context.filesDir, "vmroot/.extract-ok").exists()
             }
+            apUp = withContext(Dispatchers.IO) { VmManager.softApUpDirect() }
             if (running) {
                 if (bootStartMs == null) bootStartMs = System.currentTimeMillis()
                 bootElapsedSec = ((System.currentTimeMillis() - (bootStartMs ?: System.currentTimeMillis())) / 1000).toInt()
@@ -1053,7 +1121,7 @@ private fun App(
                         logText = if (lowBatt) "${s.autoStoppedBatt} ${bi.pct}%" else s.autoStoppedThermal
                         busy = s.safeStopping
                         scope.launch {
-                            withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass()) }
+                            withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass(), context) }
                             busy = null
                             refreshVmStatus()
                             refreshLog()
@@ -1114,8 +1182,8 @@ private fun App(
                     guestReady = guestReady,
                     bootElapsedSec = bootElapsedSec,
                     steps = listOf(
-                        StepUi(s.stepFiles, filesReady, !filesReady && !vmRunning),
-                        StepUi(s.stepVm, vmRunning, filesReady && !vmRunning),
+                        StepUi(s.stepFiles, filesReady, busy != null && !filesReady),
+                        StepUi(s.stepVm, vmRunning, busy != null && filesReady && !vmRunning),
                         StepUi(s.stepApi, guestReady, vmRunning && !guestReady),
                         StepUi(
                             s.stepReady,
@@ -1131,17 +1199,26 @@ private fun App(
                         guestReady = false; bootStartMs = null; bootElapsedSec = 0
                         busy = s.safeStopping
                         scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass()) } }
+                            runCatching { withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass(), context) } }
                             busy = null
                             refreshVmStatus()
                             refreshLog()
                         }
                     },
-                    onStartAp = {
-                        scope.launch { withContext(Dispatchers.IO) { VmManager.startSoftApCmd(ssid) } }
+                    apUp = apUp,
+                    showSetup = !diskReady,
+                    adminUser = adminUser,
+                    onAdminUser = { adminUser = it },
+                    adminPassSetup = adminPass,
+                    onAdminPassSetup = { adminPass = it },
+                    setupMsg = setupMsg,
+                    onPickIso = {
+                        prefs.edit().putString("admin_user", adminUser).putString("admin_pass", adminPass).apply()
+                        isoPicker.launch("*/*")
                     },
-                    onStopAp = {
-                        scope.launch { withContext(Dispatchers.IO) { VmManager.stopSoftApCmd() } }
+                    onPickDisk = {
+                        prefs.edit().putString("admin_user", adminUser).putString("admin_pass", adminPass).apply()
+                        diskPicker.launch("*/*")
                     },
                     onRefreshLog = { refreshLog(); refreshVmStatus() },
                 )
@@ -1161,7 +1238,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         val words = mutableListOf(
                                             "/ip/hotspot/user/add",
@@ -1186,7 +1263,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         api.command("/ip/hotspot/user/remove", "=.id=${row[".id"]}")
                                     }
@@ -1203,7 +1280,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         api.command(
                                             "/ip/hotspot/user/set",
@@ -1228,7 +1305,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         val methods = mutableListOf<String>().apply {
                                             if (profChap) add("http-chap")
@@ -1256,7 +1333,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                                         val hsId = hs?.get(".id") ?: "*0"
@@ -1278,7 +1355,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         api.command("/ip/hotspot/profile/remove", "=.id=${row[".id"]}")
                                     }
@@ -1317,10 +1394,12 @@ private fun App(
                     onAutoThermal = { autoThermalOn = it; prefs.edit().putBoolean("vm_autothermal", it).apply() },
                     ssid = ssid,
                     onSsid = { ssid = it; prefs.edit().putString("ssid", it).apply() },
+                    adminUser = adminUser,
+                    onAdminUser = { adminUser = it },
                     adminPass = adminPass,
                     onAdminPass = { adminPass = it },
                     onSaveLocalPass = {
-                        prefs.edit().putString("admin_pass", adminPass).apply()
+                        prefs.edit().putString("admin_pass", adminPass).putString("admin_user", adminUser).apply()
                         settingsMsg = s.saved
                     },
                     newAdminPass = newAdminPass,
@@ -1329,7 +1408,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         val rows = api.command("/user/print")
                                         val admin = rows.firstOrNull { it["name"] == "admin" }
@@ -1360,7 +1439,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         runCatching {
                                             api.command(
@@ -1404,7 +1483,7 @@ private fun App(
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    MikroApi(password = effectivePass()).use { api ->
+                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                                         api.login()
                                         val hs = api.command("/ip/hotspot/print").firstOrNull()
                                         val hsId = hs?.get(".id") ?: "*0"
@@ -1476,8 +1555,15 @@ private fun ControlTab(
     logText: String,
     onStart: () -> Unit,
     onStop: () -> Unit,
-    onStartAp: () -> Unit,
-    onStopAp: () -> Unit,
+    apUp: Boolean,
+    showSetup: Boolean,
+    adminUser: String,
+    onAdminUser: (String) -> Unit,
+    adminPassSetup: String,
+    onAdminPassSetup: (String) -> Unit,
+    setupMsg: String?,
+    onPickIso: () -> Unit,
+    onPickDisk: () -> Unit,
     onRefreshLog: () -> Unit,
 ) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -1489,6 +1575,31 @@ private fun ControlTab(
                 )
             }
             Spacer(Modifier.height(8.dp))
+        }
+        if (showSetup) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(s.setupTitle, style = MaterialTheme.typography.titleSmall)
+                    Text(s.setupHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = adminUser, onValueChange = onAdminUser,
+                        label = { Text(s.adminUserLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = adminPassSetup, onValueChange = onAdminPassSetup,
+                        label = { Text(s.currentPassLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onPickIso, enabled = busy == null) { Text(s.pickIso) }
+                        OutlinedButton(onClick = onPickDisk, enabled = busy == null) { Text(s.pickDisk) }
+                    }
+                    setupMsg?.let {
+                        Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
@@ -1514,6 +1625,18 @@ private fun ControlTab(
                         if (guestReady) {
                             Text(
                                 s.readyHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(10.dp).clip(CircleShape)
+                                    .background(if (apUp) Color(0xFF2E7D32) else Color(0xFF9E9E9E))
+                            )
+                            Spacer(Modifier.padding(horizontal = 4.dp))
+                            Text(
+                                if (apUp) s.apRunning else s.apStopped,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1565,17 +1688,6 @@ private fun ControlTab(
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onStartAp) { Text(s.startAp) }
-            OutlinedButton(onClick = onStopAp) { Text(s.stopAp) }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            s.noteMiniHotspot,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(s.vmLog, style = MaterialTheme.typography.titleSmall)
@@ -1916,6 +2028,7 @@ private fun SettingsTab(
     battThreshold: Int, onBattThreshold: (Int) -> Unit,
     autoThermal: Boolean, onAutoThermal: (Boolean) -> Unit,
     ssid: String, onSsid: (String) -> Unit,
+    adminUser: String, onAdminUser: (String) -> Unit,
     adminPass: String, onAdminPass: (String) -> Unit,
     onSaveLocalPass: () -> Unit,
     newAdminPass: String, onNewAdminPass: (String) -> Unit,
@@ -2005,6 +2118,10 @@ private fun SettingsTab(
         Spacer(Modifier.height(10.dp))
         // المايكروتك
         SettingsCard(s.mikroSettings) {
+            OutlinedTextField(
+                value = adminUser, onValueChange = onAdminUser,
+                label = { Text(s.adminUserLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+            )
             OutlinedTextField(
                 value = adminPass, onValueChange = onAdminPass,
                 label = { Text(s.currentPassLabel) }, modifier = Modifier.fillMaxWidth(), singleLine = true,

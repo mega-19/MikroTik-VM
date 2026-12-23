@@ -9,6 +9,7 @@ import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -75,6 +76,11 @@ object VmManager {
             progress("نسخ المحاكي لمجلد التشغيل (أول مرة)...")
             RootShell.runOk("cp -a ${RootShell.q(usrDir(context).absolutePath)} ${RootShell.q("$TMP_DIR/usr")}")
         }
+        val tmpImg = "$TMP_DIR/usr/bin/qemu-img"
+        val appImg = File(usrDir(context), "bin/qemu-img")
+        if (!RootShell.fileExists(tmpImg) && appImg.exists()) {
+            RootShell.runOk("cp ${RootShell.q(appImg.absolutePath)} ${RootShell.q(tmpImg)} && chmod 755 ${RootShell.q(tmpImg)}")
+        }
         val tmpDisk = "$TMP_DIR/disk.qcow2"
         if (!RootShell.fileExists(tmpDisk)) {
             progress("نسخ قرص المايكروتك لمجلد التشغيل...")
@@ -118,12 +124,27 @@ object VmManager {
         ssid: String,
         ramMb: Int = 512,
         autoAp: Boolean = true,
+        user: String = "admin",
+        pass: String = "",
         progress: (String) -> Unit,
     ): Boolean {
         if (qmpStatus() == true) return true
         val effectiveSsid = ssid.ifBlank { "MiniTest" }
+        if (!hasDisk(context)) {
+            progress("اختر نسخة مايكروتك أولاً من الأعلى")
+            return false
+        }
         ensureExtracted(context, progress)
         ensureTmpRuntime(context, progress)
+        val prefs = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("provisioned_v1", false)) {
+            val iso = File(context.filesDir, "input.iso")
+            if (iso.exists()) {
+                installFromIso(context, ramMb, progress)
+                iso.delete()
+            }
+            provisionGuest(context, user, pass, ramMb, progress)
+        }
         writeRunScript(context, ramMb)
         progress("تشغيل المحاكي...")
         val launched = RootShell.runBackground(
@@ -239,6 +260,72 @@ object VmManager {
     fun softApUp(): Boolean =
         RootShell.run("ip link show swlan0").second.contains("state UP")
 
+    /** حالة الهوتسبوت من ملف operstate مباشرة من غير روت (خفيف للفحص الدوري). */
+    fun softApUpDirect(): Boolean {
+        return try {
+            File("/sys/class/net/swlan0/operstate").readText().trim() == "up"
+        } catch (_: Exception) {
+            softApUp()
+        }
+    }
+
+    fun hasDisk(context: Context): Boolean {
+        if (diskFile(context).exists() && diskFile(context).length() > 0) return true
+        return RootShell.fileExists("$TMP_DIR/disk.qcow2")
+    }
+
+    /** تجهيز تثبيت ISO: نسخ الـ ISO وتهيئة قرص فاضي جديد. */
+    fun prepareIsoInstall(context: Context, isoSrc: File): Boolean {
+        return try {
+            isoSrc.copyTo(File(context.filesDir, "input.iso"), overwrite = true)
+            context.assets.open("empty-disk.qcow2").use { inp ->
+                diskFile(context).outputStream().use { inp.copyTo(it) }
+            }
+            context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
+                .putBoolean("provisioned_v1", false).apply()
+            RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")}")
+            true
+        } catch (e: Exception) {
+            Log.e("VmManager", "prepareIsoInstall failed", e)
+            false
+        }
+    }
+
+    /** استيراد قرص جاهز: qcow2 بيتنسخ زي ما هو، وVDI بيتحوّل بـ qemu-img. */
+    fun importDisk(context: Context, src: File): Boolean {
+        return try {
+            val header = ByteArray(512)
+            FileInputStream(src).use { it.read(header) }
+            val isQcow2 = header[0] == 0x51.toByte() && header[1] == 0x46.toByte() &&
+                header[2] == 0x49.toByte() && header[3] == 0xFB.toByte()
+            val dest = diskFile(context)
+            val ok = if (isQcow2) {
+                src.copyTo(dest, overwrite = true)
+                true
+            } else {
+                // VDI أو صيغة تانية: تحويل بـ qemu-img من نسخة التشغيل
+                ensureTmpRuntime(context) { }
+                val vdiDest = File(context.filesDir, "import-disk.vdi")
+                src.copyTo(vdiDest, overwrite = true)
+                val converted = RootShell.runOk(
+                    "LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img convert -f vdi -O qcow2 " +
+                        "${RootShell.q(vdiDest.absolutePath)} ${RootShell.q(dest.absolutePath)}"
+                )
+                vdiDest.delete()
+                converted
+            }
+            if (ok) {
+                context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
+                    .putBoolean("provisioned_v1", false).apply()
+                RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")}")
+            }
+            ok && dest.exists() && dest.length() > 0
+        } catch (e: Exception) {
+            Log.e("VmManager", "importDisk failed", e)
+            false
+        }
+    }
+
     fun ensureSoftAp(ssid: String) {
         if (softApUp()) return
         RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b 2", 30_000)
@@ -335,7 +422,7 @@ object VmManager {
      * إيقاف آمن: الأول أمر إطفاء من جوه المايكروتك عن طريق API، وبعده زر طاقة ACPI عن طريق QMP،
      * وآخر حل QMP quit — عشان القرص ما يبوظش بسبب قطع مفاجئ.
      */
-    fun stopVmSafe(password: String) {
+    fun stopVmSafe(password: String, context: Context? = null) {
         try {
             MikroApi(password = password).use { api ->
                 api.login()
@@ -366,6 +453,177 @@ object VmManager {
             Thread.sleep(1500)
         }
         removeNetworkRules()
+        if (context != null) {
+            val p = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
+            if (p.getBoolean("vm_autoap", true)) stopSoftApCmd()
+        }
+    }
+
+    // ---------- تثبيت ISO وتجهيز تلقائي ----------
+
+    private fun launchScript(scriptName: String, logName: String): Boolean =
+        RootShell.runBackground("nohup sh ${RootShell.q("$TMP_DIR/$scriptName")} > ${RootShell.q("$TMP_DIR/$logName")} 2>&1 &")
+
+    private fun waitQmpUp(maxSec: Int): Boolean {
+        var w = 0
+        while (w < maxSec) {
+            if (qmpStatus() != null) return true
+            Thread.sleep(1000); w++
+        }
+        return qmpStatus() != null
+    }
+
+    private fun waitPidGone(maxSec: Int): Boolean {
+        var w = 0
+        while (w < maxSec) {
+            if (!pidAlive()) return true
+            Thread.sleep(1000); w++
+        }
+        return !pidAlive()
+    }
+
+    private fun qmpType(text: String) {
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", QMP_PORT), 5000)
+                socket.soTimeout = 8000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = socket.getOutputStream()
+                fun readReply() {
+                    while (true) {
+                        val line = reader.readLine() ?: return
+                        if (line.contains("\"return\"") || line.contains("\"error\"")) return
+                    }
+                }
+                reader.readLine()
+                writer.write("{\"execute\":\"qmp_capabilities\"}\r\n".toByteArray(Charsets.UTF_8)); writer.flush()
+                readReply()
+                for (ch in text) {
+                    val key = when (ch) {
+                        '\n' -> "ret"
+                        ' ' -> "spc"
+                        '/' -> "slash"
+                        '-' -> "minus"
+                        '.' -> "dot"
+                        ',' -> "comma"
+                        '=' -> "equal"
+                        '_' -> "shift-minus"
+                        '@' -> "shift-2"
+                        ':' -> "shift-semicolon"
+                        '+' -> "shift-equal"
+                        else -> if (ch.isUpperCase()) "shift-${ch.lowercase()}" else ch.toString()
+                    }
+                    val cmd = "{\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":\"sendkey $key\"}}\r\n"
+                    writer.write(cmd.toByteArray(Charsets.UTF_8)); writer.flush()
+                    readReply()
+                    Thread.sleep(120)
+                }
+            }
+        } catch (e: Exception) {
+            Log.d("VmManager", "qmpType failed: ${e.message}")
+        }
+    }
+
+    private fun writeInstallScript(context: Context, ramMb: Int) {
+        val script = File(context.filesDir, "run-install.sh")
+        script.writeText(
+            """
+            #!/system/bin/sh
+            export LD_LIBRARY_PATH=$TMP_DIR/usr/lib
+            export HOME=$TMP_DIR
+            exec $TMP_DIR/usr/bin/qemu-system-i386 \
+              -L $TMP_DIR/usr/share/qemu \
+              -m $ramMb \
+              -drive file=$TMP_DIR/disk.qcow2,format=qcow2,if=ide,index=0 \
+              -drive file=$TMP_DIR/input.iso,format=raw,if=ide,index=2,media=cdrom,readonly=on \
+              -boot order=d \
+              -netdev user,id=lan \
+              -device rtl8139,netdev=lan,mac=08:00:27:CF:84:C0 \
+              -netdev user,id=wan \
+              -device rtl8139,netdev=wan,mac=52:54:00:12:34:57 \
+              -display none \
+              -qmp tcp:127.0.0.1:$QMP_PORT,server,nowait \
+              -pidfile $TMP_DIR/qemu.pid
+            """.trimIndent()
+        )
+        runCatching { Os.chmod(script.absolutePath, 493) }
+        RootShell.runOk("cp ${RootShell.q(script.absolutePath)} ${RootShell.q("$TMP_DIR/run-install.sh")}")
+        RootShell.runOk("chmod 755 ${RootShell.q("$TMP_DIR/run-install.sh")}")
+    }
+
+    /** تثبيت RouterOS من ISO على القرص الفاضي بأتمتة مفاتيح المثبّت (نفس تسلسل التجربة اليدوية). */
+    private fun installFromIso(context: Context, ramMb: Int, progress: (String) -> Unit) {
+        val isoSrc = File(context.filesDir, "input.iso")
+        if (!isoSrc.exists()) return
+        val isoTmp = File(TMP_DIR, "input.iso")
+        if (!RootShell.fileExists(isoTmp.absolutePath)) {
+            RootShell.runOk("cp ${RootShell.q(isoSrc.absolutePath)} ${RootShell.q(isoTmp.absolutePath)}")
+        }
+        writeInstallScript(context, ramMb)
+        progress("تثبيت المايكروتك من ISO (كام دقيقة)...")
+        if (!launchScript("run-install.sh", "install.log")) return
+        if (!waitQmpUp(30)) return
+        Thread.sleep(90_000)
+        qmpType("a"); Thread.sleep(2000)
+        qmpType("i"); Thread.sleep(4000)
+        qmpType("n"); Thread.sleep(4000)
+        qmpType("y")
+        progress("جارٍ تثبيت الحزم...")
+        Thread.sleep(240_000)
+        qmpType("\n")
+        Thread.sleep(15_000)
+        runCatching { qmpCommand("quit") }
+        if (!waitPidGone(30)) {
+            pidNumber()?.let { RootShell.runOk("kill $it") }
+            waitPidGone(10)
+        }
+        RootShell.runOk("cp ${RootShell.q("$TMP_DIR/disk.qcow2")} ${RootShell.q(diskFile(context).absolutePath)}")
+    }
+
+    /** تجهيز نسخة مايكروتك مضافة حديثًا للتشغيل: شبكة + هوتسبوت + API من الكونسول، وبعدين إقفال نضيف. */
+    private fun provisionGuest(
+        context: Context,
+        user: String,
+        pass: String,
+        ramMb: Int,
+        progress: (String) -> Unit,
+    ) {
+        progress("تجهيز نسخة المايكروتك للتشغيل...")
+        writeRunScript(context, ramMb)
+        if (!launchScript("run.sh", "provision.log")) return
+        if (!waitQmpUp(30)) return
+        Thread.sleep(100_000)
+        qmpType(user + "\n"); Thread.sleep(3000)
+        qmpType(pass + "\n"); Thread.sleep(3000)
+        qmpType("\n"); Thread.sleep(2000)
+        val commands = listOf(
+            "/ip address add address=192.168.88.2/24 interface=ether1",
+            "/ip address add address=192.168.215.235/24 interface=ether1",
+            "/ip dhcp-client add interface=ether2 disabled=no",
+            "/ip route add dst-address=192.168.215.0/24 gateway=192.168.88.1",
+            "/ip firewall nat add chain=srcnat out-interface=ether2 action=masquerade",
+            "/ip dns set servers=8.8.8.8 allow-remote-requests=yes",
+            "/ip service enable api",
+            "/ip pool add name=hotspot-pool ranges=192.168.215.100-192.168.215.200",
+            "/ip hotspot profile add name=hs-profile hotspot-address=192.168.215.235 dns-name=portal.local login-by=http-chap,http-pap",
+            "/ip hotspot user add name=testuser password=test1234",
+            "/ip hotspot add name=hs interface=ether1 profile=hs-profile address-pool=hotspot-pool",
+            "/ip hotspot enable hs",
+            "/ip dns static add name=portal.local address=192.168.215.235",
+        )
+        for (cmd in commands) {
+            qmpType(cmd + "\n")
+            Thread.sleep(2500)
+        }
+        qmpType("/system shutdown\n"); Thread.sleep(3000)
+        qmpType("y\n")
+        if (!waitPidGone(60)) {
+            runCatching { qmpCommand("quit") }
+            waitPidGone(15)
+        }
+        RootShell.runOk("cp ${RootShell.q("$TMP_DIR/disk.qcow2")} ${RootShell.q(diskFile(context).absolutePath)}")
+        context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
+            .putBoolean("provisioned_v1", true).apply()
     }
 
     // ---------- QMP ----------

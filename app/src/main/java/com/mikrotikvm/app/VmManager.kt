@@ -1,0 +1,591 @@
+package com.mikrotikvm.app
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import android.system.Os
+import android.util.Log
+import java.io.BufferedInputStream
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * إدارة محاكي QEMU على الجهاز:
+ * - فك vm.tar (QEMU + مكتباته) وديسك المايكروتك من الـ assets لمجلد التطبيق مرة واحدة.
+ * - نسخ نسخة تشغيل لمسار /data/local/tmp/mikrotik-vm بالروت (تنفيذ مباشر من مجلد التطبيق
+ *   ممنوع بأنظمة أندرويد الحديثة، لكن الروت يقدر ينفّذ من tmp زي ما اتجرّب يدويًا).
+ * - تشغيل QEMU بواجهتين: ether1 على TAP (شبكة العملاء) وether2 على شبكة QEMU الداخلية SLIRP (WAN).
+ * - ضبط قواعد توجيه أندرويد: العملاء على swlan0 بيروحوا للمايكروتك (جدول 2000)،
+ *   وDNS البورت 53 وصفحة الدخول بورت 80 بتتحول للمايكروتك.
+ */
+data class DeviceStats(
+    val batteryTempC: Float?,
+    val cpuTempC: Float?,
+    val thermalStatus: Int,
+    val qemuCpuPercent: Float?,
+    val qemuRssMb: Int?,
+    val qemuElapsed: String?,
+)
+
+object VmManager {
+    const val TMP_DIR = "/data/local/tmp/mikrotik-vm"
+    private const val QMP_PORT = 4444
+
+    private fun vmRoot(context: Context) = File(context.filesDir, "vmroot")
+    private fun usrDir(context: Context) = File(vmRoot(context), "usr")
+    private fun diskFile(context: Context) = File(context.filesDir, "disk.qcow2")
+    private fun qemuBin(context: Context) = File(usrDir(context), "bin/qemu-system-i386")
+
+    // ---------- فك الـ assets ----------
+
+    fun ensureExtracted(context: Context, progress: (String) -> Unit) {
+        val bin = qemuBin(context)
+        val marker = File(vmRoot(context), ".extract-ok")
+        if (!bin.exists() || !marker.exists()) {
+            progress("فك ملفات المحاكي (أول مرة)...")
+            val dest = vmRoot(context)
+            dest.deleteRecursively()
+            dest.mkdirs()
+            context.assets.open("vm.tar").use { input ->
+                TarExtractor.extract(BufferedInputStream(input), dest)
+            }
+            if (!bin.exists()) throw java.io.IOException("فشل فك ملفات المحاكي: bin/qemu-system-i386 مش موجود")
+            marker.writeText("ok")
+        }
+        val disk = diskFile(context)
+        if (!disk.exists() || disk.length() == 0L) {
+            progress("نسخ قرص المايكروتك...")
+            context.assets.open("disk.qcow2").use { input ->
+                disk.outputStream().use { input.copyTo(it) }
+            }
+        }
+    }
+
+    /** نسخ نسخة التشغيل لـ /data/local/tmp بالروت لو مش موجودة/ناقصة. */
+    fun ensureTmpRuntime(context: Context, progress: (String) -> Unit) {
+        RootShell.runOk("mkdir -p ${RootShell.q(TMP_DIR)}")
+        val tmpBin = "$TMP_DIR/usr/bin/qemu-system-i386"
+        if (!RootShell.fileExists(tmpBin)) {
+            progress("نسخ المحاكي لمجلد التشغيل (أول مرة)...")
+            RootShell.runOk("cp -a ${RootShell.q(usrDir(context).absolutePath)} ${RootShell.q("$TMP_DIR/usr")}")
+        }
+        val tmpDisk = "$TMP_DIR/disk.qcow2"
+        if (!RootShell.fileExists(tmpDisk)) {
+            progress("نسخ قرص المايكروتك لمجلد التشغيل...")
+            RootShell.runOk("cp ${RootShell.q(diskFile(context).absolutePath)} ${RootShell.q(tmpDisk)}")
+        }
+        RootShell.runOk("chmod 755 ${RootShell.q(tmpBin)}")
+    }
+
+    private fun writeRunScript(context: Context, ramMb: Int = 512) {
+        val script = File(context.filesDir, "run.sh")
+        script.writeText(
+            """
+            #!/system/bin/sh
+            export LD_LIBRARY_PATH=$TMP_DIR/usr/lib
+            export HOME=$TMP_DIR
+            exec $TMP_DIR/usr/bin/qemu-system-i386 \
+              -L $TMP_DIR/usr/share/qemu \
+              -m $ramMb \
+              -drive file=$TMP_DIR/disk.qcow2,format=qcow2,if=ide,index=0 \
+              -boot order=c \
+              -netdev tap,id=lan,ifname=taplan0,script=no,downscript=no \
+              -device rtl8139,netdev=lan,mac=08:00:27:CF:84:C0 \
+              -netdev user,id=wan,hostfwd=tcp::8728-:8728,hostfwd=tcp::8291-:8291,hostfwd=tcp::8080-:80 \
+              -device rtl8139,netdev=wan,mac=52:54:00:12:34:57 \
+              -display none \
+              -qmp tcp:127.0.0.1:$QMP_PORT,server,nowait \
+              -pidfile $TMP_DIR/qemu.pid
+            """.trimIndent()
+        )
+        runCatching { Os.chmod(script.absolutePath, 493) }
+        RootShell.runOk("cp ${RootShell.q(script.absolutePath)} ${RootShell.q("$TMP_DIR/run.sh")}")
+        RootShell.runOk("chmod 755 ${RootShell.q("$TMP_DIR/run.sh")}")
+    }
+
+    // ---------- تشغيل / إيقاف ----------
+
+    fun isRunning(): Boolean = qmpStatus() ?: pidAlive()
+
+    fun startVm(
+        context: Context,
+        ssid: String,
+        ramMb: Int = 512,
+        autoAp: Boolean = true,
+        progress: (String) -> Unit,
+    ): Boolean {
+        if (qmpStatus() == true) return true
+        val effectiveSsid = ssid.ifBlank { "MiniTest" }
+        ensureExtracted(context, progress)
+        ensureTmpRuntime(context, progress)
+        writeRunScript(context, ramMb)
+        progress("تشغيل المحاكي...")
+        val launched = RootShell.runBackground(
+            "nohup sh ${RootShell.q("$TMP_DIR/run.sh")} > ${RootShell.q("$TMP_DIR/qemu.log")} 2>&1 &"
+        )
+        if (!launched) return false
+        // انتظار QMP
+        var qmpAttempts = 0
+        while (qmpStatus() == null && qmpAttempts < 20) {
+            Thread.sleep(1000); qmpAttempts++
+        }
+        if (qmpStatus() == null) return false
+        progress("ضبط الشبكة...")
+        applyNetwork()
+        if (autoAp) {
+            progress("تشغيل الهوتسبوت...")
+            ensureSoftAp(effectiveSsid)
+        }
+        // DHCP من المايكروتك نفسه (اختياري من الإعدادات): مرحّل + إيقاف dnsmasq بتاع أندرويد
+        val dhcpPrefs = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
+        if (dhcpPrefs.getBoolean("vm_dhcp_mikro", false)) {
+            startDhcpRelayWithDnsmasqKill()
+        }
+        return true
+    }
+
+    fun stopVm() {
+        runCatching { qmpCommand("quit") }
+        val pid = pidNumber()
+        var waited = 0
+        while (pid != null && pidAlive() && waited < 15) {
+            Thread.sleep(1000); waited++
+        }
+        if (pid != null && pidAlive()) {
+            RootShell.runOk("kill $pid")
+            Thread.sleep(2000)
+        }
+        removeNetworkRules()
+    }
+
+    private fun pidNumber(): Int? {
+        val out = RootShell.run("cat ${RootShell.q("$TMP_DIR/qemu.pid")} 2>/dev/null").second
+        return out.trim().toIntOrNull()
+    }
+
+    private fun pidAlive(): Boolean {
+        val pid = pidNumber() ?: return false
+        return RootShell.runOk("kill -0 $pid 2>/dev/null")
+    }
+
+    fun logTail(): String = RootShell.tailFile("$TMP_DIR/qemu.log", 40)
+
+    fun tapReady(): Boolean =
+        RootShell.run("ip link show taplan0").second.contains("taplan0")
+
+    // ---------- الشبكة ----------
+
+    /** القواعد دي هي اللي اتجرّبت يدويًا في مرحلة 3 (كل أمر روت لوحده). */
+    fun applyNetwork() {
+        RootShell.runOk("echo 1 > /proc/sys/net/ipv4/ip_forward")
+        // انتظار ظهور taplan0 من QEMU
+        var tapAttempts = 0
+        while (!tapReady() && tapAttempts < 15) {
+            Thread.sleep(1000); tapAttempts++
+        }
+        RootShell.runOk("ip addr add 192.168.88.1/24 dev taplan0")
+        RootShell.runOk("ip link set taplan0 up")
+        RootShell.runOk("ip route add 192.168.88.0/24 dev taplan0 table 1011")
+        RootShell.runOk("ip route add 192.168.88.0/24 dev taplan0")
+        RootShell.runOk("ip rule add iif swlan0 table 2000 priority 1000")
+        // الشبكة المتصلة الأول في نفس الجدول، وإلا إضافة المسار الافتراضي بتفشل (Network is unreachable)
+        RootShell.runOk("ip route add 192.168.88.0/24 dev taplan0 table 2000")
+        RootShell.runOk("ip route add default via 192.168.88.2 dev taplan0 table 2000")
+        RootShell.runOk(
+            "iptables -C FORWARD -i swlan0 -o taplan0 -j ACCEPT 2>/dev/null || " +
+                "iptables -I FORWARD 1 -i swlan0 -o taplan0 -j ACCEPT"
+        )
+        RootShell.runOk(
+            "iptables -C FORWARD -i taplan0 -o swlan0 -j ACCEPT 2>/dev/null || " +
+                "iptables -I FORWARD 1 -i taplan0 -o swlan0 -j ACCEPT"
+        )
+        RootShell.runOk(
+            "iptables -t nat -C PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53 2>/dev/null || " +
+                "iptables -t nat -A PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53"
+        )
+        RootShell.runOk(
+            "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
+                "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80"
+        )
+    }
+
+    private fun startDhcpRelayWithDnsmasqKill() {
+        try {
+            val out = RootShell.run("ip addr show swlan0").second
+            val swIp = Regex("""inet\s+(\d+\.\d+\.\d+\.\d+)""").find(out)?.groupValues?.get(1) ?: return
+            DhcpRelay.start(giaddrIp = swIp)
+            val dnsPid = RootShell.run("pidof dnsmasq").second.trim().split(Regex("\\s+")).firstOrNull()
+            if (!dnsPid.isNullOrBlank()) RootShell.runOk("kill $dnsPid")
+        } catch (_: Exception) {
+        }
+    }
+
+    fun removeNetworkRules() {
+        DhcpRelay.stop()
+        RootShell.runOk("ip rule del iif swlan0 table 2000")
+        RootShell.runOk("ip route flush table 2000")
+        RootShell.runOk("iptables -D FORWARD -i swlan0 -o taplan0 -j ACCEPT")
+        RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
+    }
+
+    fun softApUp(): Boolean =
+        RootShell.run("ip link show swlan0").second.contains("state UP")
+
+    fun ensureSoftAp(ssid: String) {
+        if (softApUp()) return
+        RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b 2", 30_000)
+    }
+
+    fun startSoftApCmd(ssid: String) {
+        RootShell.run("cmd wifi start-softap ${RootShell.q(ssid)} open -b 2", 30_000)
+    }
+
+    fun stopSoftApCmd() {
+        RootShell.runOk("cmd wifi stop-softap")
+    }
+
+    // ---------- نسخ احتياطي للقرص ----------
+
+    /** يرجّع ملف القرص الحالي جوه مجلد التطبيق (أو null لو مش موجود). يُفضّل والمحاكي واقف. */
+    fun backupDiskToFiles(context: Context): File? {
+        val tmpDisk = File(TMP_DIR, "disk.qcow2")
+        if (RootShell.fileExists(tmpDisk.absolutePath)) {
+            val dest = File(context.filesDir, "backup-tmp.qcow2")
+            if (RootShell.runOk("cp ${RootShell.q(tmpDisk.absolutePath)} ${RootShell.q(dest.absolutePath)}")) {
+                return dest
+            }
+        }
+        val src = diskFile(context)
+        return if (src.exists()) src else null
+    }
+
+    /** يستورد قرص: يتحط في مجلد التطبيق ويتمسح من نسخة التشغيل عشان تتنسخ من جديد عند التشغيل. */
+    fun restoreDiskFromFile(context: Context, src: File): Boolean {
+        if (!src.exists() || src.length() == 0L) return false
+        src.copyTo(diskFile(context), overwrite = true)
+        RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.qcow2")}")
+        return true
+    }
+
+    /** إحصائيات الجهاز والمحاكي: حرارة البطارية والمعالج وحالة الحرارة واستهلاك QEMU. */
+    fun deviceStats(context: Context): DeviceStats {
+        var battTemp: Float? = null
+        try {
+            val sticky = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val t = sticky?.getIntExtra("temperature", Int.MIN_VALUE) ?: Int.MIN_VALUE
+            if (t != Int.MIN_VALUE) battTemp = t / 10f
+        } catch (_: Exception) {
+        }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermal = try {
+            pm?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
+        } catch (_: Exception) {
+            0
+        }
+        var cpuTemp: Float? = null
+        try {
+            val out = RootShell.run(
+                "for d in /sys/class/thermal/thermal_zone*; do echo \$(cat \$d/type 2>/dev/null) \$(cat \$d/temp 2>/dev/null); done",
+                20_000,
+            ).second
+            var best: Float? = null
+            for (line in out.lines()) {
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size < 2) continue
+                val v = parts.last().toIntOrNull() ?: continue
+                if (v < 10000) continue
+                val type = parts.first().lowercase()
+                if (type.contains("battery")) continue
+                val c = v / 1000f
+                if (type.contains("cpu") || type.contains("tsensor") || type.contains("cluster") || best == null) {
+                    if (best == null || c > best) best = c
+                }
+            }
+            cpuTemp = best
+        } catch (_: Exception) {
+        }
+        var qemuCpu: Float? = null
+        var qemuRss: Int? = null
+        var qemuElapsed: String? = null
+        val pid = pidNumber()
+        if (pid != null) {
+            val psOut = RootShell.run("ps -A -o PID,PCPU,RSS,ETIME,NAME").second
+            for (line in psOut.lines()) {
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 5 && parts[0] == pid.toString()) {
+                    qemuCpu = parts[1].toFloatOrNull()
+                    qemuRss = (parts[2].toIntOrNull() ?: 0) / 1024
+                    qemuElapsed = parts[3]
+                    break
+                }
+            }
+        }
+        return DeviceStats(battTemp, cpuTemp, thermal, qemuCpu, qemuRss, qemuElapsed)
+    }
+
+    /**
+     * إيقاف آمن: الأول أمر إطفاء من جوه المايكروتك عن طريق API، وبعده زر طاقة ACPI عن طريق QMP،
+     * وآخر حل QMP quit — عشان القرص ما يبوظش بسبب قطع مفاجئ.
+     */
+    fun stopVmSafe(password: String) {
+        try {
+            MikroApi(password = password).use { api ->
+                api.login()
+                try {
+                    api.command("/system/shutdown")
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+        var waited = 0
+        while (pidAlive() && waited < 20) {
+            Thread.sleep(1000); waited++
+        }
+        if (pidAlive()) {
+            runCatching { qmpCommand("system_powerdown") }
+            waited = 0
+            while (pidAlive() && waited < 15) {
+                Thread.sleep(1000); waited++
+            }
+        }
+        if (pidAlive()) {
+            runCatching { qmpCommand("quit") }
+            Thread.sleep(2000)
+        }
+        if (pidAlive()) {
+            pidNumber()?.let { RootShell.runOk("kill $it") }
+            Thread.sleep(1500)
+        }
+        removeNetworkRules()
+    }
+
+    // ---------- QMP ----------
+
+    private fun qmpCommand(command: String): String? {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", QMP_PORT), 2500)
+                socket.soTimeout = 4000
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = socket.getOutputStream()
+                reader.readLine() // greeting
+                fun send(json: String) {
+                    writer.write((json + "\r\n").toByteArray(Charsets.UTF_8))
+                    writer.flush()
+                }
+                fun readReply(): String {
+                    while (true) {
+                        val line = reader.readLine() ?: return ""
+                        if (line.contains("\"return\"") || line.contains("\"error\"")) return line
+                    }
+                }
+                send("""{"execute":"qmp_capabilities"}""")
+                readReply()
+                send("""{"execute":"$command"}""")
+                readReply()
+            }
+        } catch (e: Exception) {
+            Log.d("VmManager", "qmp $command failed: ${e.message}")
+            null
+        }
+    }
+
+    /** true/false = حالة VM من QMP، null = QMP مش بيرد. */
+    fun qmpStatus(): Boolean? {
+        val reply = qmpCommand("query-status") ?: return null
+        return when {
+            reply.contains("\"running\": true") -> true
+            reply.contains("\"running\": false") -> false
+            else -> null
+        }
+    }
+}
+
+/** فاكك tar (ustar + GNU longname + pax) من الستريم لمجلد، مع الروابط الرمزية والصلاحيات. */
+object TarExtractor {
+    fun extract(input: InputStream, destDir: File) {
+        destDir.mkdirs()
+        // ملحوظة: canonicalPath بيحوّل /data/data لـ /data/user/0 فالمقارنة بالمسار المطلق الطبيعي هي اللي تنفع هنا.
+        val destCanon = java.nio.file.Paths.get(destDir.absolutePath).normalize().toString()
+        var nextName: String? = null
+        var nextLink: String? = null
+        val buffer = ByteArray(512)
+        while (true) {
+            if (!readFully(input, buffer)) break
+            if (buffer.all { it == 0.toByte() }) break
+            val header = buffer.copyOf()
+            val rawName = field(header, 0, 100)
+            val mode = field(header, 100, 108).trim().toIntOrNull(8) ?: 0
+            val size = field(header, 124, 136).trim().toLongOrNull(8) ?: 0L
+            val type = header[156].toInt().toChar()
+            val rawLink = field(header, 157, 257)
+            val prefix = field(header, 345, 500)
+            var name = nextName ?: if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+            var link = nextLink ?: rawLink
+            nextName = null; nextLink = null
+
+            when (type) {
+                'L' -> {
+                    val data = readBytes(input, size)
+                    nextName = String(data, Charsets.UTF_8).trim('\u0000')
+                    skipToBlock(input, size)
+                    continue
+                }
+                'K' -> {
+                    val data = readBytes(input, size)
+                    nextLink = String(data, Charsets.UTF_8).trim('\u0000')
+                    skipToBlock(input, size)
+                    continue
+                }
+                'x', 'g' -> {
+                    val data = readBytes(input, size)
+                    parsePax(String(data, Charsets.UTF_8)).let { map ->
+                        map["path"]?.let { name = it }
+                        map["linkpath"]?.let { link = it }
+                    }
+                    skipToBlock(input, size)
+                    continue
+                }
+            }
+
+            val rel = name.trimStart('/', '\\')
+            if (rel.isEmpty()) {
+                skipToBlock(input, size)
+                continue
+            }
+            val target = File(destDir, rel)
+            val normalized = java.nio.file.Paths.get(target.absolutePath).normalize().toString()
+            if (!normalized.startsWith(destCanon)) {
+                skipToBlock(input, size)
+                continue
+            }
+            when (type) {
+                '5' -> {
+                    target.mkdirs()
+                    if (mode != 0) runCatching { Os.chmod(target.absolutePath, mode) }
+                }
+                '2' -> {
+                    target.parentFile?.mkdirs()
+                    deleteQuietly(target)
+                    Os.symlink(link, target.absolutePath)
+                }
+                '1' -> {
+                    target.parentFile?.mkdirs()
+                    deleteQuietly(target)
+                    val src = File(destDir, link.trimStart('/', '\\'))
+                    try {
+                        Os.link(src.absolutePath, target.absolutePath)
+                    } catch (_: Exception) {
+                        if (src.exists()) src.copyTo(target)
+                    }
+                }
+                else -> {
+                    target.parentFile?.mkdirs()
+                    deleteQuietly(target)
+                    target.outputStream().use { out ->
+                        var remaining = size
+                        val chunk = ByteArray(8192)
+                        while (remaining > 0) {
+                            val read = input.read(chunk, 0, minOf(chunk.size.toLong(), remaining).toInt())
+                            if (read < 0) break
+                            out.write(chunk, 0, read)
+                            remaining -= read
+                        }
+                    }
+                    if (mode != 0) runCatching { Os.chmod(target.absolutePath, mode) }
+                    // تخطي بايتات المحاذاة (padding) لحد نهاية البلوك 512
+                    val padding = (512 - (size % 512)) % 512
+                    if (padding > 0) {
+                        val padBuf = ByteArray(padding.toInt())
+                        var readTotal = 0
+                        while (readTotal < padBuf.size) {
+                            val r = input.read(padBuf, readTotal, padBuf.size - readTotal)
+                            if (r < 0) break
+                            readTotal += r
+                        }
+                    }
+                }
+            }
+            if (type == '5' || type == '2' || type == '1') {
+                skipToBlock(input, size)
+            }
+        }
+    }
+
+    private fun field(header: ByteArray, offset: Int, endExclusive: Int): String {
+        var len = endExclusive - offset
+        while (len > 0 && header[offset + len - 1] == 0.toByte()) len--
+        return String(header, offset, len, Charsets.UTF_8)
+    }
+
+    private fun readFully(input: InputStream, buf: ByteArray): Boolean {
+        var off = 0
+        while (off < buf.size) {
+            val read = input.read(buf, off, buf.size - off)
+            if (read < 0) return false
+            off += read
+        }
+        return true
+    }
+
+    private fun readBytes(input: InputStream, size: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream(minOf(size, 1_000_000L).toInt())
+        var remaining = size
+        val chunk = ByteArray(8192)
+        while (remaining > 0) {
+            val read = input.read(chunk, 0, minOf(chunk.size.toLong(), remaining).toInt())
+            if (read < 0) break
+            out.write(chunk, 0, read)
+            remaining -= read
+        }
+        return out.toByteArray()
+    }
+
+    private fun skipToBlock(input: InputStream, size: Long) {
+        val padded = ((size + 511) / 512) * 512
+        var remaining = padded
+        val chunk = ByteArray(8192)
+        while (remaining > 0) {
+            val read = input.read(chunk, 0, minOf(chunk.size.toLong(), remaining).toInt())
+            if (read < 0) break
+            remaining -= read
+        }
+    }
+
+    private fun parsePax(data: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        var i = 0
+        while (i < data.length) {
+            val space = data.indexOf(' ', i)
+            if (space < 0) break
+            val len = data.substring(i, space).toIntOrNull() ?: break
+            if (len <= 0 || i + len > data.length) break
+            val record = data.substring(space + 1, i + len).trimEnd('\n')
+            val eq = record.indexOf('=')
+            if (eq > 0) map[record.substring(0, eq)] = record.substring(eq + 1)
+            i += len
+        }
+        return map
+    }
+
+    private fun deleteQuietly(file: File) {
+        try {
+            if (file.exists() || Os.lstat(file.absolutePath).st_mode != 0) {
+                // lstat بيرمي لو الملف مش موجود؛ امسح على أي حال
+            }
+        } catch (_: Exception) {
+        }
+        runCatching {
+            if (file.isDirectory && !java.nio.file.Files.isSymbolicLink(file.toPath())) file.deleteRecursively() else file.delete()
+        }
+    }
+}

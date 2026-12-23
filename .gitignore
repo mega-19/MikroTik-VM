@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+local.properties
+app/build/
+build/
+# ملفات ثقيلة/مرخصة ما بتترفعش على GitHub:
+# vm.tar (ثنائيات QEMU) وقرص المايكروتك (بيحتوي ترخيص RouterOS)
+app/src/main/assets/vm.tar
+app/src/main/assets/disk.qcow2
+*.apk

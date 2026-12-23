@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- موجات الواي فاي -->
+    <path
+        android:pathData="M24,44 A46,46 0 0 1 84,44"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent" />
+    <path
+        android:pathData="M34,57 A32,32 0 0 1 74,57"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent" />
+
+    <!-- جسم الراوتر -->
+    <path
+        android:pathData="M30,68 L78,68 A6,6 0 0 1 84,74 L84,84 A6,6 0 0 1 78,90 L30,90 A6,6 0 0 1 24,84 L24,74 A6,6 0 0 1 30,68 Z"
+        android:fillColor="#FFFFFFFF" />
+
+    <!-- نقطتان على الراوتر -->
+    <path
+        android:pathData="M38,79 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0"
+        android:fillColor="#FF0D47A1" />
+    <path
+        android:pathData="M54,79 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0"
+        android:fillColor="#FF0D47A1" />
+    <path
+        android:pathData="M70,79 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0"
+        android:fillColor="#FF0D47A1" />
+</vector>

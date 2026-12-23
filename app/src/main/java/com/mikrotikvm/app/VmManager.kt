@@ -60,7 +60,13 @@ object VmManager {
             marker.writeText("ok")
         }
         val disk = diskFile(context)
-        if (!disk.exists() || disk.length() == 0L) {
+        val pendingIso = File(context.filesDir, "input.iso").exists()
+        val hasBundledDisk = try {
+            context.assets.list("")?.contains("disk.qcow2") == true
+        } catch (_: Exception) {
+            false
+        }
+        if ((!disk.exists() || disk.length() == 0L) && !pendingIso && hasBundledDisk) {
             progress("نسخ قرص المايكروتك...")
             context.assets.open("disk.qcow2").use { input ->
                 disk.outputStream().use { input.copyTo(it) }
@@ -278,6 +284,7 @@ object VmManager {
     }
 
     fun hasDisk(context: Context): Boolean {
+        if (File(context.filesDir, "input.iso").exists()) return true
         if (diskFile(context).exists() && diskFile(context).length() > 0) return true
         return RootShell.fileExists("$TMP_DIR/disk.qcow2")
     }

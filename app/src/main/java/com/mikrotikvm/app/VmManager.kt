@@ -261,18 +261,25 @@ object VmManager {
             "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
                 "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80"
         )
-        // التقاط HTTP/HTTPS العملاء غير المسجلين وتحويله لبوابة الضيف — لنسخ 4.x بس، لأن
-        // سيرفلت الضيف فيها بيرد 404 + Location وأندرويد بيتجاهله فما بيظهرش إشعار تسجيل الدخول.
-        // نسخ 5 و6 تحويل الضيف الأصلي بتاعها شغال (302 سليم) فما بنتدخلش ونسيب الطريق الأصلي يشتغل.
+        // كشف البوابة التلقائي: رفض فوري (RST) لطلبات HTTPS من غير المسجلين لكل النسخ،
+        // لأن أندرويد الحديث بيجرّب HTTPS الأول وبيعّلق في تحويل الضيف المشفر فما بيكملش لطلب HTTP.
+        // الرفض بيخليه يرجع لطلب HTTP فورًا فيظهر إشعار تسجيل الدخول.
+        // تحويل HTTP نفسه من الموبايل (DNAT لخادم التحويل) لنسخ 4.x بس، لأن سيرفلت الضيف فيها
+        // بيرد 404 + Location وأندرويد بيتجاهله؛ نسخ 5 و6 تحويل الضيف الأصلي بتاعها شغال (302 سليم).
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS")
         val major = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getInt("disk_major", 0)
+        RootShell.runOk("iptables -N VMHSF 2>/dev/null; true")
+        RootShell.runOk(
+            "iptables -C FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF 2>/dev/null || " +
+                "iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF"
+        )
+        RootShell.runOk("iptables -F VMHSF")
+        RootShell.runOk("iptables -A VMHSF -d 192.168.88.2 -j RETURN")
+        RootShell.runOk("iptables -A VMHSF -d 192.168.215.235 -j RETURN")
+        RootShell.runOk("iptables -A VMHSF -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
         if (major == 4) {
             RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
-            RootShell.runOk(
-                "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS 2>/dev/null || " +
-                    "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 443 -j VMHS"
-            )
             RootShell.runOk(
                 "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
                     "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
@@ -280,9 +287,6 @@ object VmManager {
             RootShell.runOk("iptables -t nat -F VMHS")
             RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
             RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
-            // رفض سريع لطلبات HTTPS من غير المسجلين: أندرويد الحديث بيجرّب HTTPS الأول،
-            // والرفض الفوري بيخليه يرجع لطلب HTTP اللي بيتحول للبوابة فيظهر إشعار تسجيل الدخول.
-            RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
             RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
             ensurePortalInput()
         }
@@ -291,18 +295,24 @@ object VmManager {
     /** تحديث استثناءات بوابة الهوتسبوت: عناوين العملاء المسجلين دخول بتعدي HTTP بتاعها من غير تحويل للبوابة. */
     fun updateHotspotExemptions(context: Context, activeIps: List<String>) {
         val major = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getInt("disk_major", 0)
-        if (major != 4) {
-            RootShell.runOk("iptables -t nat -F VMHS")
-            return
-        }
-        RootShell.runOk("iptables -t nat -F VMHS")
+        // فلتر HTTPS (كل النسخ): المسجلون مستثنون، الباقي رفض فوري
+        RootShell.runOk("iptables -F VMHSF")
         for (ip in activeIps) {
-            RootShell.runOk("iptables -t nat -A VMHS -s $ip -j RETURN")
+            RootShell.runOk("iptables -A VMHSF -s $ip -j RETURN")
         }
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
-        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
-        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+        RootShell.runOk("iptables -A VMHSF -d 192.168.88.2 -j RETURN")
+        RootShell.runOk("iptables -A VMHSF -d 192.168.215.235 -j RETURN")
+        RootShell.runOk("iptables -A VMHSF -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
+        // NAT تحويل HTTP: لنسخ 4.x بس (تحويل الموبايل للبوابة)
+        RootShell.runOk("iptables -t nat -F VMHS")
+        if (major == 4) {
+            for (ip in activeIps) {
+                RootShell.runOk("iptables -t nat -A VMHS -s $ip -j RETURN")
+            }
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+            RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+        }
     }
 
     /** سماح حزم نقطة الاتصال لخادم تحويل البوابة المحلي (فايروول أندرويد بيمنعها افتراضيًا). */
@@ -372,12 +382,14 @@ object VmManager {
         try {
             val out = RootShell.run("iptables -L FORWARD -n").second
             val lines = out.lines().filter { it.isNotBlank() }
-            val firstTwo = lines.drop(2).take(2)
-            if (firstTwo.any { it.startsWith("NFQUEUE") }) {
+            val firstThree = lines.drop(2).take(3)
+            if (firstThree.any { it.startsWith("NFQUEUE") }) {
                 RootShell.runOk("iptables -D FORWARD -i swlan0 -o taplan0 -j ACCEPT")
                 RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
+                RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")
                 RootShell.runOk("iptables -I FORWARD 1 -i taplan0 -o swlan0 -j ACCEPT")
                 RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -o taplan0 -j ACCEPT")
+                RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF")
             }
         } catch (_: Exception) {
         }
@@ -405,6 +417,9 @@ object VmManager {
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
         RootShell.runOk("iptables -D INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT")
+        RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")
+        RootShell.runOk("iptables -F VMHSF")
+        RootShell.runOk("iptables -X VMHSF")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS")
         RootShell.runOk("iptables -t nat -F VMHS")

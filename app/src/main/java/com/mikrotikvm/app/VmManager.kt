@@ -172,12 +172,17 @@ object VmManager {
         }
         if (qmpStatus() == null) return false
         progress("ضبط الشبكة...")
-        applyNetwork()
+        applyNetwork(context)
         applyNetSource(context, progress)
-        runCatching {
-            context.startForegroundService(Intent(context, PortalService::class.java))
+        // تحويل الموبايل للبوابة لنسخ 4.x بس (سيرفلت الضيف فيها بيرد 404 وأندرويد بيتجاهله)؛
+        // نسخ 5 و6 تحويل الضيف الأصلي بتاعها شغال من الأول فما بنتدخلش.
+        val major = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getInt("disk_major", 0)
+        if (major == 4) {
+            runCatching {
+                context.startForegroundService(Intent(context, PortalService::class.java))
+            }
+            PortalServer.start()
         }
-        PortalServer.start()
         if (autoAp) {
             progress("تشغيل الهوتسبوت...")
             ensureSoftAp(context, effectiveSsid)
@@ -223,7 +228,7 @@ object VmManager {
     // ---------- الشبكة ----------
 
     /** القواعد دي هي اللي اتجرّبت يدويًا في مرحلة 3 (كل أمر روت لوحده). */
-    fun applyNetwork() {
+    fun applyNetwork(context: Context) {
         RootShell.runOk("echo 1 > /proc/sys/net/ipv4/ip_forward")
         // انتظار ظهور taplan0 من QEMU
         var tapAttempts = 0
@@ -256,32 +261,40 @@ object VmManager {
             "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
                 "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80"
         )
-        // التقاط HTTP العملاء غير المسجلين وتحويله لبوابة الضيف: كشف البوابة التلقائي في الأجهزة
-        // بيطلب عناوين خارجية (generate_204)، وبدون التقاطها من الموبايل الطلب بيعدي من NAT التليفون
-        // مباشرة فالصفحة ما تظهرش تلقائيًا أبدًا. العملاء المسجلون مستثنون عبر سلسلة VMHS (بتتحدث من الاستطلاع).
-        RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
+        // التقاط HTTP/HTTPS العملاء غير المسجلين وتحويله لبوابة الضيف — لنسخ 4.x بس، لأن
+        // سيرفلت الضيف فيها بيرد 404 + Location وأندرويد بيتجاهله فما بيظهرش إشعار تسجيل الدخول.
+        // نسخ 5 و6 تحويل الضيف الأصلي بتاعها شغال (302 سليم) فما بنتدخلش ونسيب الطريق الأصلي يشتغل.
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS")
-        RootShell.runOk(
-            "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS 2>/dev/null || " +
-                "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 443 -j VMHS"
-        )
-        RootShell.runOk(
-            "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
-                "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
-        )
-        RootShell.runOk("iptables -t nat -F VMHS")
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
-        // رفض سريع لطلبات HTTPS من غير المسجلين: أندرويد الحديث بيجرّب HTTPS الأول،
-        // والرفض الفوري بيخليه يرجع لطلب HTTP اللي بيتحول للبوابة فيظهر إشعار تسجيل الدخول.
-        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
-        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
-        ensurePortalInput()
+        val major = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getInt("disk_major", 0)
+        if (major == 4) {
+            RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
+            RootShell.runOk(
+                "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS 2>/dev/null || " +
+                    "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 443 -j VMHS"
+            )
+            RootShell.runOk(
+                "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
+                    "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
+            )
+            RootShell.runOk("iptables -t nat -F VMHS")
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+            // رفض سريع لطلبات HTTPS من غير المسجلين: أندرويد الحديث بيجرّب HTTPS الأول،
+            // والرفض الفوري بيخليه يرجع لطلب HTTP اللي بيتحول للبوابة فيظهر إشعار تسجيل الدخول.
+            RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
+            RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+            ensurePortalInput()
+        }
     }
 
     /** تحديث استثناءات بوابة الهوتسبوت: عناوين العملاء المسجلين دخول بتعدي HTTP بتاعها من غير تحويل للبوابة. */
-    fun updateHotspotExemptions(activeIps: List<String>) {
+    fun updateHotspotExemptions(context: Context, activeIps: List<String>) {
+        val major = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getInt("disk_major", 0)
+        if (major != 4) {
+            RootShell.runOk("iptables -t nat -F VMHS")
+            return
+        }
         RootShell.runOk("iptables -t nat -F VMHS")
         for (ip in activeIps) {
             RootShell.runOk("iptables -t nat -A VMHS -s $ip -j RETURN")

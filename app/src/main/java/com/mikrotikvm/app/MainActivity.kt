@@ -1532,7 +1532,7 @@ private fun App(
                                 }
                                 prevActiveUsers = nowSet
                                 val activeIps = polled.second.mapNotNull { it["address"] }
-                                withContext(Dispatchers.IO) { VmManager.updateHotspotExemptions(activeIps) }
+                                withContext(Dispatchers.IO) { VmManager.updateHotspotExemptions(context, activeIps) }
                             } catch (_: Exception) {
                             }
                         }
@@ -1548,7 +1548,7 @@ private fun App(
                     }
                 }
                 if (running) {
-                    PortalServer.start()
+                    if (prefs.getInt("disk_major", 0) == 4) PortalServer.start()
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             VmManager.ensureForwardAccepts()

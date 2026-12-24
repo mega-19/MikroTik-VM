@@ -1,6 +1,9 @@
 package com.mikrotikvm.app
 
+import android.util.Log
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLEncoder
@@ -13,8 +16,10 @@ import java.net.URLEncoder
  *
  * طلبات عنوان البوابة نفسه (portal.local أو آي بي البوابة) بتعدي عليه برضه:
  * الصفحة الرئيسية "/" السيرفلت بيرد عليها بـ404 في الحالتين، فالخادم بيحوّلها
- * لصفحة الحالة لو العميل مسجل، ولصفحة الدخول لو مش مسجل. باقي المسارات بتتحول
- * لعنوان السيرفلت المباشر في الضيف (302 لـGET و307 لغيره عشان البوست يفضل زي ما هو).
+ * لصفحة الحالة لو العميل مسجل، ولصفحة الدخول لو مش مسجل — زي راوتر مايكروتك حقيقي.
+ * باقي طلبات البوابة بتتعدى (proxy) لسيرفلت الضيف بهوية آي بي العميل نفسه
+ * (SNAT مؤقت على منفذ سوكت التعدية) عشان السيرفلت يتعرف على العميل الصح،
+ * والعنوان في المتصفح يفضل portal.local أو آي بي البوابة من غير منفذ السيرفلت الداخلي.
  */
 object PortalServer {
     @Volatile
@@ -57,22 +62,23 @@ object PortalServer {
     private fun handle(client: Socket) {
         try {
             client.soTimeout = 3000
-            val header = readHeader(client)
+            val header = readHeader(client.getInputStream())
             val lines = header.split("\r\n")
             val first = lines.firstOrNull() ?: ""
             val parts = first.split(" ")
             val method = parts.getOrElse(0) { "GET" }.uppercase()
             val rawPath = if (parts.size >= 2) parts[1] else "/"
             val path = rawPath.substringBefore("?")
-            val query = rawPath.substringAfter("?", "")
             val hostLine = lines.firstOrNull { it.startsWith("Host:", ignoreCase = true) }
             val host = hostLine?.substringAfter(":")?.trim()?.substringBefore(":")?.lowercase()
                 ?.ifBlank { "example.com" } ?: "example.com"
-            // تجاهل جسم الطلب (POST) عشان إقفال الوصلة يبقى نضيف؛ إعادة التوجيه 307
-            // بتخلي المتصفح يبعت الجسم تاني زي ما هو لعنوان السيرفلت.
             val lenLine = lines.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
             val contentLength = lenLine?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
-            if (contentLength > 0) discard(client, contentLength)
+            val body = if (contentLength > 0 && contentLength <= 1048576) {
+                readExact(client.getInputStream(), contentLength)
+            } else {
+                ByteArray(0)
+            }
 
             val out = client.getOutputStream()
             fun respond(code: Int, reason: String, location: String) {
@@ -99,28 +105,23 @@ object PortalServer {
                     val dst = URLEncoder.encode("http://$host$rawPath", "UTF-8")
                     respond(302, "Found", "http://portal.local/login?dst=$dst")
                 }
-                auth -> when (path) {
-                    "/", "/index.html", "/login", "/login.html" ->
-                        respond(302, "Found", "http://portal.local/status")
-                    else -> toServlet()
+                path == "/" || path == "/index.html" -> {
+                    // نفس العنوان اللي العميل كتبه: آي بي البوابة أو الاسم portal.local
+                    val base = if (host == "192.168.215.235") "http://192.168.215.235" else "http://portal.local"
+                    if (auth) {
+                        respond(302, "Found", "$base/status")
+                    } else {
+                        val dst = URLEncoder.encode("$base/", "UTF-8")
+                        respond(302, "Found", "$base/login?dst=$dst")
+                    }
                 }
-                else -> when (path) {
-                    "/", "/index.html" -> {
-                        val dst = URLEncoder.encode("http://portal.local/", "UTF-8")
-                        respond(302, "Found", "http://portal.local/login?dst=$dst")
-                    }
-                    "/status", "/status.html" -> {
-                        val dst = URLEncoder.encode("http://portal.local/status", "UTF-8")
-                        respond(302, "Found", "http://portal.local/login?dst=$dst")
-                    }
-                    "/login", "/login.html" -> {
-                        if (method == "POST") {
-                            respond(307, "Temporary Redirect", "$servlet/login")
-                        } else {
-                            respond(302, "Found", "$servlet/login" + if (query.isNotEmpty()) "?$query" else "")
-                        }
-                    }
-                    else -> toServlet()
+                !auth && (path == "/status" || path == "/status.html") -> {
+                    val base = if (host == "192.168.215.235") "http://192.168.215.235" else "http://portal.local"
+                    val dst = URLEncoder.encode("$base/status", "UTF-8")
+                    respond(302, "Found", "$base/login?dst=$dst")
+                }
+                else -> {
+                    if (!proxy(client, clientIp, method, rawPath, lines, body)) toServlet()
                 }
             }
         } catch (_: Exception) {
@@ -129,22 +130,156 @@ object PortalServer {
         }
     }
 
-    private fun discard(client: Socket, count: Int) {
-        try {
-            val input = client.getInputStream()
-            val buf = ByteArray(4096)
-            var left = count
-            while (left > 0) {
-                val read = input.read(buf, 0, minOf(buf.size, left))
-                if (read < 0) break
-                left -= read
+    /**
+     * تعدية الطلب لسيرفلت الضيف بهوية العميل: سوكت مرتبط بآي بي التليفون على TAP ومنفذ معلوم،
+     * وقاعدة SNAT مؤقتة على نفس المنفذ بتغيّر المصدر لآي بي العميل قبل الخروج للضيف.
+     * كده السيرفلت بيتعرف على العميل الصح، ورد العميل نفسه مش بيتأثر (مفيش عنوان محلي مضاف).
+     * بيرجع false في أي فشل (والنداء بيبدل لتحويل مباشر).
+     */
+    private fun proxy(
+        client: Socket,
+        clientIp: String,
+        method: String,
+        rawPath: String,
+        headerLines: List<String>,
+        body: ByteArray,
+    ): Boolean {
+        if (clientIp.isBlank() || clientIp.contains(":")) return false
+        var stage = "bind"
+        var snatRule: String? = null
+        var upstream: Socket? = null
+        return try {
+            val up = Socket()
+            upstream = up
+            up.bind(InetSocketAddress("192.168.88.1", 0))
+            val sport = up.localPort
+            val rule = "-o taplan0 -p tcp -s 192.168.88.1 --sport $sport --dport 64873 -j SNAT --to-source $clientIp"
+            snatRule = rule
+            var snatOk = RootShell.runOk("iptables -t nat -A POSTROUTING $rule")
+            var snatTries = 0
+            while (!snatOk && snatTries < 3) {
+                Thread.sleep(120)
+                snatTries++
+                snatOk = RootShell.runOk("iptables -t nat -A POSTROUTING $rule")
             }
-        } catch (_: Exception) {
+            if (!snatOk) {
+                Log.e("PortalServer", "proxy fail[snat]: $method $rawPath ip=$clientIp")
+                return false
+            }
+            stage = "connect"
+            up.connect(InetSocketAddress("192.168.88.2", 64873), 3000)
+            up.soTimeout = 5000
+            stage = "connect"
+            val req = StringBuilder("$method $rawPath HTTP/1.1\r\n")
+            for (line in headerLines.drop(1)) {
+                if (line.isBlank()) continue
+                val name = line.substringBefore(":").trim().lowercase()
+                if (name.isEmpty() || name == "connection" || name == "content-length") continue
+                req.append(line).append("\r\n")
+            }
+            req.append("Content-Length: ${body.size}\r\n")
+            req.append("Connection: close\r\n\r\n")
+            val upOut = up.getOutputStream()
+            upOut.write(req.toString().toByteArray(Charsets.ISO_8859_1))
+            if (body.isNotEmpty()) upOut.write(body)
+            upOut.flush()
+
+            stage = "readHeader"
+            val upIn = up.getInputStream()
+            val respHeader = readHeader(upIn)
+            Log.d("PortalServer", "proxy header: ${respHeader.lineSequence().firstOrNull()}")
+            stage = "readBody"
+            val respLines = respHeader.split("\r\n")
+            val statusLine = respLines.firstOrNull()?.ifBlank { "HTTP/1.1 502 Bad Gateway" }
+                ?: "HTTP/1.1 502 Bad Gateway"
+            val respBody = readBody(upIn, respLines)
+            val resp = StringBuilder("$statusLine\r\n")
+            for (line in respLines.drop(1)) {
+                val name = line.substringBefore(":").trim().lowercase()
+                if (name.isEmpty() || name == "connection" || name == "content-length" ||
+                    name == "transfer-encoding"
+                ) continue
+                resp.append(line).append("\r\n")
+            }
+            resp.append("Content-Length: ${respBody.size}\r\n")
+            resp.append("Connection: close\r\n\r\n")
+            stage = "writeClient"
+            val out = client.getOutputStream()
+            out.write(resp.toString().toByteArray(Charsets.ISO_8859_1))
+            out.write(respBody)
+            out.flush()
+            Log.d("PortalServer", "proxy ok: $method $rawPath -> $statusLine body=${respBody.size}")
+            true
+        } catch (e: Exception) {
+            Log.e("PortalServer", "proxy fail[$stage]: $method $rawPath ip=$clientIp ${e.javaClass.simpleName}: ${e.message}")
+            false
+        } finally {
+            runCatching { upstream?.close() }
+            snatRule?.let { RootShell.runOk("iptables -t nat -D POSTROUTING $it 2>/dev/null; true") }
         }
     }
 
-    private fun readHeader(client: Socket): String {
-        val input = client.getInputStream()
+    private fun readBody(input: InputStream, respLines: List<String>): ByteArray {
+        val te = respLines.firstOrNull { it.startsWith("Transfer-Encoding:", ignoreCase = true) }
+        if (te != null && te.contains("chunked", ignoreCase = true)) return readChunked(input)
+        val cl = respLines.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim()?.toIntOrNull()
+        if (cl != null && cl >= 0) return readExact(input, cl)
+        val buf = ByteArrayOutputStream()
+        val tmp = ByteArray(4096)
+        while (true) {
+            val read = input.read(tmp)
+            if (read < 0) break
+            buf.write(tmp, 0, read)
+            if (buf.size() > 4194304) break
+        }
+        return buf.toByteArray()
+    }
+
+    private fun readChunked(input: InputStream): ByteArray {
+        val buf = ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readLineRaw(input).trim().substringBefore(";")
+            val size = sizeLine.toIntOrNull(16) ?: break
+            if (size <= 0) {
+                while (true) {
+                    val trailer = readLineRaw(input)
+                    if (trailer.isEmpty()) break
+                }
+                break
+            }
+            buf.write(readExact(input, size))
+            readLineRaw(input) // CRLF بعد كل قطعة
+            if (buf.size() > 4194304) break
+        }
+        return buf.toByteArray()
+    }
+
+    private fun readLineRaw(input: InputStream): String {
+        val buf = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) break
+            if (b == '\n'.code) break
+            if (b != '\r'.code) buf.write(b)
+        }
+        return String(buf.toByteArray(), Charsets.ISO_8859_1)
+    }
+
+    private fun readExact(input: InputStream, count: Int): ByteArray {
+        val buf = ByteArrayOutputStream()
+        val tmp = ByteArray(4096)
+        var left = count
+        while (left > 0) {
+            val read = input.read(tmp, 0, minOf(tmp.size, left))
+            if (read < 0) break
+            buf.write(tmp, 0, read)
+            left -= read
+        }
+        return buf.toByteArray()
+    }
+
+    private fun readHeader(input: InputStream): String {
         val buf = ByteArrayOutputStream()
         var matched = 0
         val cr = '\r'.code

@@ -1553,7 +1553,9 @@ private fun App(
                                             .getOrDefault(emptyList())
                                         val act = runCatching { api.command("/ip/hotspot/active/print") }
                                             .getOrDefault(emptyList())
-                                        ifs to act
+                                        val hosts = runCatching { api.command("/ip/hotspot/host/print") }
+                                            .getOrDefault(emptyList())
+                                        Triple(ifs, act, hosts)
                                     }
                                 }
                                 interfaces = polled.first
@@ -1597,7 +1599,12 @@ private fun App(
                                     if (u !in nowSet) logEvent("${s.clientLeft}: $u")
                                 }
                                 prevActiveUsers = nowSet
-                                val activeIps = polled.second.mapNotNull { it["address"] }
+                                // الجلسات النشطة + المضيفون المخولون في الضيف (عنوان الضيف الفعلي للمجال)
+                                val activeIps = (
+                                    polled.second.mapNotNull { it["address"] } +
+                                        polled.third.filter { it["authorized"] == "true" }
+                                            .mapNotNull { it["address"] }
+                                    ).distinct()
                                 withContext(Dispatchers.IO) { VmManager.updateHotspotExemptions(context, activeIps) }
                             } catch (_: Exception) {
                             }

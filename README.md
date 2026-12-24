@@ -1,67 +1,142 @@
-# MikroTik VM (تطبيق أندرويد مستقل — QEMU + RouterOS 5.20 على الموبايل)
+# MikroTik VM — a real MikroTik RouterOS running on your phone
 
-تطبيق أندرويد مستقل (حزمة `com.mikrotikvm.app`) منفصل عن Mini MikroTik Hotspot. بيضمّن محرك **QEMU** لـ ARM64 جوه الـ APK نفسه، وبيشغّل **RouterOS 5.26 (x86)** على المحاكي، والمايكروتك هو مدير الهوتسبوت والـ DNS والـ NAT للعملاء المتصلين بهوتسبوت الموبايل، والتطبيق بيتحكم فيه عن طريق **MikroTik API** ويعرض حاجات معينة بس.
+**Run a genuine MikroTik RouterOS (x86) inside QEMU on Android, turn the phone into a
+Wi‑Fi hotspot managed by that RouterOS, and control everything from a native app.**
 
-> ملحوظة **الترخيص**: صورة القرص المضمّنة (`assets/disk.qcow2`) منقولة من نسخة **5.26 متفعلة أصلًا** (Level 6، Software ID ‏`W5EY-LHT9`) كانت شغالة في VirtualBox عند صاحب المشروع — الترخيص فضل شغال بعد تحويل القرص لـ QEMU (تم التحقق عمليًا). النسخة دي لاستخدامه الشخصي؛ أي توزيع عام محتاج ترخيص مستقل لكل مستخدم.
+The app embeds a QEMU engine for ARM64, boots your own RouterOS ISO/disk image in a
+virtual machine, provisions it automatically (network, hotspot, NAT, DNS), and then
+controls it over the MikroTik API. Clients connect to the phone hotspot, get redirected
+to the MikroTik captive portal, sign in, and browse — exactly like on a physical
+MikroTik device: `http://portal.local/` or `http://192.168.215.235/` take unauthenticated
+clients to the login page and authenticated clients to the status page.
 
-## اللي بيشتغل دلوقتي (اتجرّب على Samsung A21s بروم AOSP أندرويد 13)
+> **Bring your own RouterOS:** no MikroTik software, disk image, or license is included
+> in this repository or in the release APK. You supply your own RouterOS x86 ISO or a
+> ready-made VirtualBox/QEMU disk during the first-run wizard (the release APK contains
+> only the open-source QEMU engine binaries, GPLv2).
 
-- **تشغيل/إيقاف المحاكي من التطبيق**: فك ملفات QEMU من `assets/vm.tar` لمجلد التطبيق، نسخ نسخة تشغيل لـ `/data/local/tmp/mikrotik-vm` بالروت، وتشغيل QEMU بمتغيرات `LD_LIBRARY_PATH` من غير أي تطبيق خارجي (Termux اتشال ومش مطلوب).
-- **مؤشر جاهزية حقيقي**: التطبيق بيفرّق بين 3 حالات — «المحاكي متوقف»، «المايكروتك بيقلع... (X ثانية)» من لحظة بدء QEMU، و«المايكروتك جاهز ✅» بعد ما دخول API فعلي على المايكروتك ينجح (فحص كل 3 ثواني) — عشان تعرف بالظبط إمتى التحكم وصفحة الدخول بقوا شغالين. الفحص بيكتفي برد الـ API على خطوة الدخول الأولى فمش بيتأثر بتغيير باسورد الأدمن من بره التطبيق.
-- **إشعار جاهزية**: إشعار للموبايل أول ما المايكروتك يبقى جاهز (قناة `vm_status`).
-- **إحصائيات الجهاز والمحاكي** في شاشة المايكروتك: حرارة البطارية والمعالج والحالة الحرارية، واستهلاك QEMU (معالج/رامات/مدة تشغيل).
-- **إيقاف آمن**: زرار الإيقاف بيطلب إطفاء نضيف من المايكروتك نفسه (API ‏`/system/shutdown`) وبعدين ACPI عن طريق QMP كاحتياطي، بدل القطع المفاجئ. وفيه إيقاف آمن **تلقائي** اختياري عند انخفاض البطارية (حد 10/20/30% ومالوش لازمة والجهاز بيتشحن) أو السخونية الشديدة.
-- **بروفايلات هوتسبوت يدوية**: إضافة وحذف بروفايلات وتعيين النشط منها من شاشة المستخدمين (API).
-- **صفحة دخول مخصصة**: 4 قوالب جاهزة مدمجة (داكن/فاتح/زجاجي/كلاسيكي — كل قالب فيه login/alogin/logout/status/error + ‏md5.js متوافقة مع CHAP ومختبرة)، أو رفع ملف مضغوط من جهاز المستخدم فيه مجلد hotspot كامل — الرفع بيتم عن طريق FTP لمجلد منفصل (`hs-<name>`) والبروفايل بيتوجه عليه، والافتراضي الأصلي في مجلد `hotspot` ما بيتمسحش أبدًا — الرجوع له بضغطة «رجوع للأصلي».
-- **نسخ احتياطي للقرص**: تصدير واستيراد قرص المايكروتك من الإعدادات (والمحاكي واقف) عبر منتقي ملفات النظام.
-- **الشبكة**: واجهة LAN على TAP ‏(ether1 ‎192.168.88.2) وواجهة WAN على شبكة QEMU الداخلية SLIRP (ether2 بعنوان DHCP) — والتطبيق بيضبط قواعد أندرويد (مسار `iif swlan0` للجدول 2000 عبر المايكروتك، قبول FORWARD، تحويل DNS البورت 53 وصفحة الدخول بورت 80 للمايكروتك) وبيشغّل هوتسبوت أندرويد عند الحاجة.
-- **إقلاع المايكروتك على الموبايل** في حوالي 60–90 ثانية (ترجمة برمجية TCG، لأن الجهاز مفيهوش `/dev/kvm`)، واستهلاكه وهو فاضي ~12–17% من نواة واحدة و~180MB رامات.
-- **شاشات التطبيق بالعربي**: التحكم (تشغيل/إيقاف + سجل)، حالة المايكروتك (إصدار/وقت تشغيل/معالج/رامات/قرص/واجهات)، العملاء النشطون في الهوتسبوت، مستخدمو الهوتسبوت، وصفحة ويب WebFig عن طريق تحويل المحاكي (127.0.0.1:8080).
-- **رحلة العميل من الكمبيوتر**: الاتصال بـ SSID الهوتسبوت ← تحويل لصفحة دخول المايكروتك ← تسجيل دخول بحساب هوتسبوت ← نت حقيقي كامل (DNS + NAT من المايكروتك نفسه).
+<div align="center">
+  <img src="docs/screenshots/control.png" width="32%" alt="Control tab">
+  <img src="docs/screenshots/mikrotik-status.png" width="32%" alt="MikroTik status tab">
+  <img src="docs/screenshots/web-webfig.png" width="32%" alt="WebFig in the in-app browser">
+</div>
 
-## النسخ المختبرة (شغالة وغير شغالة)
+**Download:** [Latest release](https://github.com/mega-19/MikroTik-VM/releases/latest)
+· **العربية:** ‏[الشرح بالعربية ↓](#الشرح-بالعربية)
 
-الاختيار متروك للمستخدم: المعالج بيقبل أي نسخة MikroTik x86 (من ISO أو قرص VirtualBox جاهز) ما عدا 7.x، والقايمة دي نتيجة اختباراتنا على الجهاز وتليفون عميل فعلي — **5.15** هي أول نسخة ظهر فيها تسجيل الدخول التلقائي على تليفون عميل، وكل اللي قبلها إما ما جرّبناهوش على تليفون أو ما ظهرش عليه تلقائيًا:
+---
 
-| النسخة | الحالة |
+## English
+
+### Features
+
+- **Real RouterOS in QEMU on the phone** — install from any RouterOS x86 ISO
+  (2.x–6.x accepted by the wizard; ≥ 5.15 recommended) or import a ready-made disk
+  (VDI/VMDK/VHD/VHDX/OVA/qcow2, converted internally with `qemu-img`).
+- **Automatic provisioning** — network, hotspot server, NAT, DNS and client handling
+  are configured on the guest by the app over the MikroTik API (LAN on TAP, WAN on
+  QEMU user networking/SLIRP).
+- **Captive portal like a real device** — Android captive detection gets a proper
+  `302` redirect; typing `http://portal.local/` or `http://192.168.215.235/` sends
+  signed-out clients to the login page and signed-in clients to the status page,
+  keeping the address exactly as typed. The status page shows the client's current IP,
+  session time and traffic.
+- **Hotspot always starts/stops with the VM** — the phone hotspot is part of VM
+  lifecycle; stopping the emulator (safe shutdown: API → ACPI → quit) also turns the
+  access point off.
+- **Four built-in login page templates** (dark, light, glass, classic) uploadable to
+  separate guest folders (`hs-<slot>`) over FTP, plus upload your own hotspot folder
+  as a ZIP, or restore the stock pages anytime. The default `hotspot` folder is never
+  touched.
+- **Console tab** — live QEMU screendump of the guest screen plus an on-screen
+  keyboard (Enter/Ctrl+C/Tab/arrows) to type console commands.
+- **Web tab** — in-app browser for WebFig (touch zoom, desktop/mobile UA, external
+  browser button). From other devices on the hotspot, WebFig is reachable at
+  `http://192.168.88.2/` **after** hotspot sign-in, just like a real router.
+- **Live log, device/VM stats, interface speeds** (API counters with SNMP fallback),
+  safe shutdown, low-battery/overheat auto-stop.
+- **Disk backup/export & import, change RouterOS version, full data wipe** from settings.
+- **Arabic/English UI (RTL/LTR), system/light/dark themes and Material You colors.**
+- **No Termux needed** — QEMU is unpacked and run by the app itself (with root).
+
+### How it works
+
+```
+Client phone/laptop ──Wi‑Fi──► Android SoftAP (192.168.215.235)
+                                    │  Android rules: DNS → guest, captive redirect,
+                                    │  portal proxy (SNAT, client-IP identity)
+                                    ▼
+                          TAP link (192.168.88.1 ⇄ 192.168.88.2)
+                                    │
+                       RouterOS guest ── hotspot, login/status pages,
+                       │                DNS, NAT/masquerade
+                       └── WAN (SLIRP) ──► phone internet (Wi‑Fi/mobile)
+```
+
+- The phone kernel has no bridge/MACVLAN on the tested device, so the design is
+  **routed**: Android's dnsmasq still hands out DHCP leases, while the guest manages
+  the hotspot, authentication, DNS answers and NAT for client traffic.
+- The in-app portal server handles the root URL (`portal.local/` and the portal IP):
+  signed-out → login, signed-in → status, then proxies the actual pages to the guest
+  servlet with the client's own IP as source, so CHAP login and session accounting
+  behave exactly as on hardware.
+
+### Requirements
+
+- Android 12+ on an **ARM64** device with **Magisk root** (the app asks for root on
+  first run).
+- Roughly 2 GB free space (APK + your RouterOS disk) and preferably ≥ 3–4 GB RAM.
+- No `/dev/kvm` on typical phones: emulation is software (TCG), so boot takes about
+  60–90 s and throughput is modest — fine for managing a hotspot, not a desktop
+  replacement.
+
+### Quick start
+
+1. Install the release APK and grant root when asked.
+2. First-run wizard: choose a RouterOS **ISO** or a **ready disk**; pick disk size
+   and VM RAM. For ready disks enter that image's admin username/password once
+   (saved in the app, editable later; eye-toggle on every password field).
+   Defaults are `admin` with a blank password — RouterOS 6.49+ forces a password on
+   first blank login, in which case the app sets `test1234` and saves it for you.
+3. Wait for install/chap provisioning to finish and the **“MikroTik is ready”**
+   notification (the Control tab shows live step-by-step progress).
+4. Create hotspot users (MikroTik tab templates don't manage users — use WebFig
+   at `http://127.0.0.1:8080/` inside the Web tab, or WinBox/WebFig from a client
+   after sign-in at `http://192.168.88.2/`).
+5. Clients join the hotspot SSID, open/sign-in at `http://portal.local/` (or the
+   captive notification), and land on the status page after login.
+
+### Tested RouterOS versions
+
+The wizard accepts any MikroTik x86 ISO/disk except 7.x; only non-MikroTik files and
+7.x are hard-rejected. Results from our own device + a real client phone
+(**5.15** was the first version with reliable automatic captive sign-in on a client phone):
+
+| Version | Status |
 |---|---|
-| 2.3.15 / 2.4.7 / 2.5.11 | ❌ بوابة Software Key عند أول إقلاع — محتاجة مفتاح شراء خاص بكل تثبيت (Software ID مختلف كل مرة) |
-| 2.9.51 | ⚠️ إقلاع تجريبي 24 ساعة، مفيهوش خدمة API/WinBox في التثبيت الافتراضي فالتحكم من التطبيق ما يشتغلش عليه |
-| 3.0 | ⚠️ بيقلع (تجريبي 24 ساعة من غير ترخيص) — ظهور تسجيل الدخول التلقائي غير مضمون |
-| 4.0 | ❌ النواة بتقع (Kernel Panic) على QEMU الحديث بكل التوليفات المجرّبة |
-| 4.10 / 4.17 | ⚠️ بتشتغل بماكينة `pc-i440fx-5.2` + معالج `pentium3` تلقائيًا والدخول اليدوي شغال، بس ظهور تسجيل الدخول التلقائي غير موثوق |
-| 5.0 / 5.1 / 5.2 / 5.10 | ❌ مُختبرة على تليفون عميل فعلي: تسجيل الدخول التلقائي ما ظهرش |
-| 5.15 | ✅ شغالة وتسجيل الدخول التلقائي ظهر على تليفون عميل فعلي — **أول نسخة موثوقة** |
-| 5.20 / 5.26 | ✅ شغالة بالكامل وتسجيل الدخول التلقائي بيظهر من أول اتصال |
-| 6.49.x (اتجرب 6.49.17) | ✅ شغالة بالكامل |
-| 7.x (CHR x86_64 / ARM64) | ❌ غير مدعومة — محتاجة محرك 64-bit/ARM وكروت virtio |
+| 2.3.15 / 2.4.7 / 2.5.11 | ❌ Stuck at the Software Key gate (per-install key required) |
+| 2.9.51 | ⚠️ 24 h trial boot; no API/WinBox service in the default install, so app control won't work |
+| 3.0 | ⚠️ Boots (24 h trial, no license) — automatic sign-in not guaranteed |
+| 4.0 | ❌ Kernel panic on modern QEMU with every tested machine config |
+| 4.10 / 4.17 | ⚠️ Works with auto-selected `pc-i440fx-5.2` + `pentium3`; manual sign-in works, automatic captive prompt unreliable |
+| 5.0 / 5.1 / 5.2 / 5.10 | ❌ Tested on a real client phone: automatic sign-in did not appear |
+| 5.15 | ✅ Works; automatic sign-in verified on a real client phone — **first fully reliable version** |
+| 5.20 / 5.26 | ✅ Fully working, automatic sign-in from first connection |
+| 6.49.x (6.49.17 tested) | ✅ Fully working |
+| 7.x (CHR x86_64 / ARM64) | ❌ Unsupported — needs a 64-bit/ARM engine and virtio devices |
 
-### استيراد قرص VirtualBox جاهز
+**Importing a ready VirtualBox disk:** supported inputs are a single standalone
+VDI (dynamic or fixed), VMDK, VHD/VHDX, OVA containing one disk, or qcow2 —
+snapshots/chained differencing disks are not supported (clone/merge them to one
+file first). Name the file with its version (`mikrotik-5.26.vdi`, `disk-6.49.qcow2`)
+so the app picks the right machine type; without a version in the name it uses
+safe defaults with a warning.
 
-- الصيغ المدعومة بالضبط: **VDI** و**VMDK** و**VHD/VHDX** و**OVA** (أرشيف VirtualBox — بيتفك داخليًا وبيتاخد منه ملف القرص) و**qcow2** — الكل بيتحوّل داخليًا لـ qcow2 بـ `qemu-img` ما عدا qcow2 اللي بيتنسخ زي ما هو.
-- القرص لازم يكون ملفًا واحدًا مستقلًا (VDI من نوع Dynamic أو Fixed، أو VMDK/VHD، أو OVA فيها قرص واحد) فيه نسخة RouterOS x86 مثبّتة وجاهزة — الأقراص ذات الـ snapshots المتسلسلة (differencing disks) مش مدعومة؛ اعمل Clone أو ادمج الـ snapshots في VirtualBox الأول لملف واحد.
-- سمِّ الملف برقم النسخة (مثل `mikrotik-5.26.vdi` أو `disk-6.49.qcow2`) عشان التطبيق يختار نوع الماكينة الصح ويحذرك لو النسخة قديمة؛ من غير رقم الإصدار في الاسم التشغيل هيتم بتحذير وافتراضات عامة.
-- عند الاستيراد التطبيق بيطلب اسم مستخدم وكلمة سر النسخة الجاهزة (خانات بيانات الدخول في المعالج) وبيدخل بيها ويكيّف الشبكة والهوتسبوت على وضع المحاكي.
-- نسخ 7.x بصيغة VDI (CHR x86_64/ARM64) مش مدعومة لنفس سبب المعمارية.
+### Building from source
 
-ملحوظات تقنية للنسخ القديمة:
-- تثبيت ISO بيحصل على قرص **raw** الأول وبعدين بيتحول لـ qcow2 (مثبتات 4.x بتفشل في تقسيم qcow2 مباشرة).
-- نسخ 2.x مثبّتها بتطلب تأكيد مسح القرص بس (`y`)، ونسخ 3.x فما فوق لها قائمة حزم (`a` ثم `i`).
-- فحص شاشة الدخول في التجهيز التلقائي بيستخدم استقرار الشاشة + توزيع بكسلاتها، عشان ما يكتبش بيانات الدخول قبل ما نظام 4.x يخلّص شاشة فحص القرص الوسيطة.
-
-## واجهة التطبيق
-
-- **معالج إعداد أول مرة:** اختيار أي نسخة MikroTik x86 من ISO أو قرص VirtualBox جاهز (يُنصح بـ5.15 فأعلى حسب قائمة الاختبار أسفل؛ يُرفض فقط الملف غير المايكروتك أو نسخ 7 برسالة واضحة)، مع اختيار مساحة القرص وحجم الرامات. وللأقراص الجاهزة المفعّلة/بإعدادات سابقة بتظهر خانات اسم المستخدم وكلمة السر بتاعة النسخة عشان التطبيق يدخل بيها ويكيّف إعداداتها على المحاكي.
-- **صفحة التحكم:** حالة المحاكي والهوتسبوت وخطوات التشغيل وسجل مباشر مفصّل لحظة بلحظة لكل خطوة.
-- **صفحة المايكروتك:** إحصائيات الجهاز والنسخة والواجهات + قوالب صفحة دخول الهوتسبوت (4 جاهزة + رفع zip + رجوع للأصلي).
-- **صفحة الويب:** متصفح داخلي بتكبير/تصغير باللمس ووضع سطح مكتب، وزر فتح في متصفح خارجي.
-- **الإعدادات:** اللغة والمظهر، رامات المحاكي، تردد نقطة الاتصال (2.4/5 جيجا مع رجوع تلقائي لـ2.4 لو الجهاز لا يدعم)، مصدر نت الهوتسبوت (تلقائي/وايفاي/بيانات موبايل)، اسم الشبكة وبيانات أدمن المايكروتك، تفعيل DHCP من المايكروتك، ونسخ احتياطي/استيراد قرص وتغيير النسخة، وزر حذف كامل لبيانات التطبيق والبيانات المؤقتة.
-
-## ملحوظة عن المستودع العام
-
-القرص (`assets/disk.qcow2`) وملفات المحرك (`assets/vm.tar`) **مش موجودين في المستودع** (الثاني ثنائيات QEMU كبيرة، والأول يحتوي ترخيص RouterOS). للبناء والتشغيل الشخصي حط الملفين في `app/src/main/assets/` قبل البناء (vm.tar هي شجرة `usr/` من حزم QEMU لـ Android ARM64 — تجربة البناء موثقة في مشروع التجارب المنفصل)، أو عندك تطبيق مثبّت على جهازك استخدم نسخة الجهاز الجاهزة.
-
-## البناء
+The QEMU engine tree (`assets/vm.tar`, `usr/` tree from ARM64 Android QEMU packages)
+is **not** in this repository (large binaries); place it under
+`app/src/main/assets/` before building your own APK:
 
 ```powershell
 cd C:\apk-builds\Projects\MikroTikVM
@@ -69,18 +144,159 @@ cd C:\apk-builds\Projects\MikroTikVM
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-محتاج: أندرويد 12+ وRoot عبر Magisk (التطبيق بيطلب الروت أول تشغيل). بيانات دخول المايكروتك الافتراضية في التطبيق: المستخدم `admin` من غير باسورد (فاضي) — دي بتتطلب منه مرة واحدة في بطاقة الإعداد الأول أو في الإعدادات وتقدر تعدّلها في أي وقت (فيه عين إظهار/إخفاء جنب كل خانة باسورد). النسخ الحديثة (6.49+) بتجبر تعيين باسورد عند أول دخول فاضي، فالتجهيز التلقائي بيكتب باسورد افتراضي (`test1234`) في الحالة دي بس ويحفظه في التطبيق.
+RouterOS itself is never included: supply your own ISO or disk in the wizard
+(tools/`qemu-img` conversion happens on-device).
 
-ملحوظة تقنية: عنوان MAC لواجهة LAN في سكربت التشغيل (`08:00:27:CF:84:C0`) مطابق لكرت VirtualBox الأصلي بتاع النسخة دي، عشان أسماء الواجهات وإعداداتها المحفوظة تفضل مظبوطة في QEMU.
+### Troubleshooting
 
-## هيكل الكود
+- **No automatic sign-in notification:** depends on the client's Android version;
+  wait ~60 s after joining, then open `http://portal.local/` manually — it always works.
+  Versions ≥ 5.15 (especially 5.20/5.26/6.49) are the most reliable.
+- **Status/login pages fail (404-style errors):** make sure the VM is fully ready
+  (Control tab green) and the client is connected to the phone hotspot, not another
+  network.
+- **Guest admin password unknown on imported disks:** enter the image's credentials
+  in the wizard/import dialog; for 6.49+ blank-admin images the app creates and
+  saves `test1234` automatically.
 
-- `VmManager.kt` — فك vm.tar، تجهيز نسخة التشغيل في tmp، تشغيل/إيقاف QEMU (QMP)، ضبط قواعد الشبكة، إدارة الهوتسبوت.
-- `MikroApi.kt` — عميل MikroTik API (تسجيل دخول legacy الخاص بـ 5.20: ‏`response=00+MD5(0x00+password+challenge)`).
-- `MainActivity.kt` — الواجهة (Compose Material3) بالتابات الخمسة.
+### Security & legal notes
 
-## قيود معروفة
+- Root is required; only install the APK from this repository's releases.
+- No MikroTik RouterOS software is distributed here — you are responsible for your
+  own license/disk image. QEMU engine binaries in the APK are GPLv2 open source.
+- The hotspot SSID is open by default for easy first setup; create users and
+  consider WPA/custom settings in WebFig for production use.
 
-- نواة روم AOSP على A21s مفيهاش Bridge/MACVLAN، فالتصميم Routed مش Bridged: الـ DHCP لسه بتاع أندرويد، والمايكروتك هو مدير الهوتسبوت والـNAT والـDNS.
-- الأداء محدود بترجمة TCG البرمجية (مناسب لإدارة وهوتبوت بسرعات بسيطة، مش بديل عن راوتر حقيقي بسرعات عالية).
-- لا تشغّل MiniHotspot والمحاكي في نفس الوقت على نفس الهوتسبوت.
+### Code structure
+
+- `MainActivity.kt` — Compose UI (wizard, tabs, settings, templates, live log).
+- `VmManager.kt` — QEMU lifecycle (QMP), network rules, ISO install, provisioning,
+  import/backup, safe shutdown.
+- `PortalServer.kt` — captive-portal redirector + portal proxy (SNAT client identity).
+- `PortalService.kt` — foreground service keeping the portal server alive.
+- `MikroApi.kt` — MikroTik API client (legacy 5.x login).
+- `GuestFtp.kt` — FTP upload of login templates (active mode via SLIRP).
+- `SnmpClient.kt` — SNMP fallback for interface counters on old versions.
+
+---
+
+## الشرح بالعربية
+
+تطبيق أندرويد أصلي بيشغّل **RouterOS x86 حقيقي** جوه محاكي **QEMU** على الموبايل،
+وبيحوّل الموبايل لنقطة واي فاي هوتسبوت بيديرها المايكروتك نفسه (نفس تجربة الراوتر
+الحقيقي): العميل يتصل بالشبكة ← يتحول لصفحة دخول المايكروتك ← يسجل دخول ← صفحة
+حالة ← نت كامل (DNS وNAT من المايكروتك). التطبيق بيتحكم في الضيف عن طريق
+MikroTik API وبيعرض الإحصائيات والتحكم من واجهة Material 3 بالعربي والإنجليزي.
+
+> **ملحوظة مهمة:** لا الريبو ولا الـAPK بتاع الريليس فيهم أي نسخة مايكروتك أو
+> ترخيص — المعالج الأول بيطلب منك ISO أو قرص RouterOS بتاعك (الـAPK فيه محرك QEMU
+> مفتوح المصدر بس). اسم الحزمة `com.mikrotikvm.app`، وهو تطبيق مستقل منفصل تمامًا
+> عن Mini MikroTik Hotspot.
+
+### أهم المميزات
+
+- تثبيت أي نسخة RouterOS x86 من ISO (المعالج بيقبل 2.x–6.x وبيوصي بـ5.15 فأعلى)
+  أو استيراد قرص جاهز (VDI/VMDK/VHD/VHDX/OVA/qcow2 بيتحول داخليًا بـ `qemu-img`).
+- تجهيز تلقائي كامل للضيف: شبكة وهوتسبوت وNAT وDNS وإدارة عملاء وتسجيل دخول
+  (WAN على SLIRP وLAN على TAP) من غير أي إعداد يدوي.
+- بوابة دخول زي الجهاز الحقيقي: كشف بوابة أندرويد بياخد تحويل 302 سليم، وكتابة
+  `portal.local` أو آي بي البوابة `192.168.215.235` بتودي غير المسجل لصفحة الدخول
+  والمسجل لصفحة الحالة — والعنوان بيفضل زي ما العميل كتبه، وصفحة الحالة بتعرض
+  آي بي العميل الحالي ووقت الجلسة والاستهلاك.
+- الهوتسبوت بيشتغل ويقفل مع المحاكي دايمًا: إيقاف المحاكي بيقفل نقطة الواي فاي
+  معاه (إيقاف آمن: API ثم ACPI).
+- 4 قوالب جاهزة لصفحة الدخول (داكن/فاتح/زجاجي/كلاسيكي) بتترفع FTP لمجلدات منفصلة
+  جوه الضيف، أو ارفع مجلد هوتسبوت بتاعك ZIP، أو ارجع للأصلي في أي وقت.
+- تبويب **المحاكي (Console)**: لقطة شاشة حية لشاشة الضيف + لوحة مفاتيح لكتابة
+  أوامر الكونسول. وتبويب **الويب**: WebFig جوه التطبيق (تكبير باللمس ووضع كمبيوتر/موبايل).
+  ومن أي جهاز تاني على الشبكة الويبفيج بيفتح على `http://192.168.88.2/` **بعد**
+  تسجيل دخول الهوتسبوت — زي الراوتر الحقيقي بالظبط.
+- سجل مباشر مفصّل، إحصائيات جهاز ومحاكي وسرعات واجهات، إيقاف آمن تلقائي عند
+  انخفاض البطارية أو السخونية، نسخ احتياطي واستيراد قرص، وتغيير النسخة، وحذف كامل.
+- عربي/إنجليزي RTL/LTR، ثيمات نظام/نهاري/ليلي + ألوان Material You، وكل خانات
+  الباسورد فيها عين إظهار/إخفاء. مش محتاج Termux — التطبيق بيفك ويشغل QEMU بنفسه بالروت.
+
+### طريقة الشغل (الشبكة)
+
+```
+العميل ──واي فاي──► نقطة موبايل (192.168.215.235)
+                       │  قواعد أندرويد: DNS للضيف + تحويل البوابة + بروكسي البوابة
+                       ▼
+                 TAP (192.168.88.1 ⇄ 192.168.88.2)
+                       │
+              RouterOS الضيف ── هوتسبوت ودخول وحالة وDNS وNAT
+                       └── WAN (SLIRP) ──► نت الموبايل
+```
+
+نواة الروم مش بتدعم Bridge على الجهاز المجرب، فالتصميم **Routed**: أندرويد لسه
+بيوزع DHCP، والمايكروتك هو مدير الهوتسبوت وتسجيل الدخول والـDNS والـNAT.
+وخادم البوابة جوه التطبيق بيعالج كتابة الروت (`portal.local/` أو الآي بي) حسب
+حالة العميل، وبيعدي صفحات الدخول والحالة للضيف بهوية آي بي العميل نفسه (SNAT)
+عشان الدخول بالـCHAP والحسابات يشتغلوا زي الهاردوير بالظبط.
+
+### المتطلبات
+
+- أندرويد 12+ على جهاز **ARM64** مع **Magisk Root** (بيتطلب أول تشغيل).
+- حوالي 2 جيجا مساحة فاضية (APK + قرص RouterOS) ويُفضل رامات 4 جيجا فأعلى.
+- مفيش KVM على الموبايلات العادية: المحاكاة برمجية TCG، فالإقلاع حوالي 60–90 ثانية
+  والأداء مناسب لإدارة هوتسبوت بسرعات بسيطة.
+
+### خطوات البداية السريعة
+
+1. ثبّت الـAPK من الريليس وامنح الروت لما يُطلب.
+2. معالج الإعداد الأول: اختار **ISO** أو **قرص جاهز**، وحدد مساحة القرص وحجم رامات
+   المحاكي. للأقراص الجاهزة اكتب اسم مستخدم وباسورد النسخة مرة واحدة (بيتحفظوا
+   وقابلين للتعديل من الإعدادات). الافتراضي `admin` من غير باسورد — ونسخ 6.49+
+   بتجبر باسورد عند أول دخول فاضي، فالتطبيق بيكتب `test1234` وبيحفظه تلقائيًا.
+3. استنى التثبيت والتجهيز لحد إشعار «المايكروتك جاهز» (صفحة التحكم بتوريك الخطوات لحظة بلحظة).
+4. اعمل مستخدمي هوتسبوت من WebFig (تبويب الويب جوه التطبيق على `127.0.0.1:8080`،
+   أو من جهاز عميل بعد الدخول على `192.168.88.2`).
+5. العميل يتصل بالشبكة ويسجل من إشعار البوابة أو بكتابة `portal.local` — وبعد الدخول
+   هيلاقي صفحة الحالة.
+
+### استيراد قرص VirtualBox جاهز
+
+الصيغ المدعومة بالضبط: VDI (Dynamic أو Fixed) وVMDK وVHD/VHDX وOVA بقرص واحد
+وqcow2 — ملف واحد مستقل فيه نسخة مثبّتة، من غير snapshots متسلسلة (اعمل Clone أو
+ادمج الأول). سمِّ الملف برقم النسخة (`mikrotik-5.26.vdi` / `disk-6.49.qcow2`) عشان
+التطبيق يختار نوع الماكينة الصح. عند الاستيراد اكتب بيانات دخول النسخة الجاهزة
+عشان التطبيق يدخل بيها ويكيّف الشبكة والهوتسبوت على وضع المحاكي.
+
+### النسخ المختبرة
+
+نفس قايمة الاختبارات فوق: **5.15** أول نسخة ظهر فيها تسجيل الدخول التلقائي على
+تليفون عميل فعلي (موثق)، و5.20/5.26 و6.49.17 شغالين بالكامل، و4.x شغالة يدويًا
+بماكينة قديمة، و7.x غير مدعومة (محتاجة 64-bit/virtio).
+
+### البناء من السورس
+
+```powershell
+cd C:\apk-builds\Projects\MikroTikVM
+.\gradlew.bat assembleDebug --offline --no-daemon
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+محرك QEMU (`assets/vm.tar`) مش موجود في الريبو (ثنائيات كبيرة) — حطه في
+`app/src/main/assets/` قبل البناء الشخصي. والقرص/الترخيص بتاع RouterOS مش بيتبني
+أبدًا جوه الـAPK؛ بتضيفه أنت من المعالج.
+
+### حل المشاكل
+
+- **إشعار تسجيل الدخول ما ظهرش:** بيعتمد على نسخة أندرويد العميل؛ استنى ~60 ثانية
+  بعد الاتصال وبعدين افتح `portal.local` يدويًا — ديما شغالة. نسخ 5.15 فأعلى أموثق.
+- **صفحة دخول/حالة مش شغالة:** اتأكد إن المحاكي «جاهز» من صفحة التحكم وإن العميل
+  متصل بهوتسبوت الموبايل نفسه مش شبكة تانية.
+- **باسورد أدمن قرص مستورد مش معروف:** اكتبه في خانات بيانات الدخول وقت الاستيراد.
+
+### ملحوظات أمان وقانونية
+
+الروت مطلوب — ثبّت من ريليسات الريبو ده بس. مفيش أي سوفت وير مايكروتك في التوزيعة
+(القرص والترخيص مسؤوليتك)، ومحرك QEMU المضمّن مفتوح المصدر GPLv2. الشبكة مفتوحة
+افتراضيًا لسهولة أول إعداد — اعمل مستخدمين وعدّل إعدادات الحماية من WebFig للإنتاج.
+
+## Known limitations / قيود معروفة
+
+- Software emulation (TCG) performance; not a replacement for a hardware router at high speeds.
+- Automatic captive sign-in prompts depend on the client's Android version (manual `portal.local` always works).
+- DHCP leases come from Android dnsmasq (routed design); the guest manages hotspot, DNS answers and NAT.
+- الأداء محدود بالمحاكاة البرمجية، وظهور إشعار الدخول التلقائي بيعتمد على أندرويد العميل.

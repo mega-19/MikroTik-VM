@@ -1548,8 +1548,12 @@ private fun App(
                     }
                 }
                 if (running) {
+                    PortalServer.start()
                     scope.launch {
-                        withContext(Dispatchers.IO) { VmManager.ensureForwardAccepts() }
+                        withContext(Dispatchers.IO) {
+                            VmManager.ensureForwardAccepts()
+                            VmManager.ensurePortalInput()
+                        }
                     }
                 }
             } else {

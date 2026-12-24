@@ -174,6 +174,7 @@ object VmManager {
         progress("ضبط الشبكة...")
         applyNetwork()
         applyNetSource(context, progress)
+        PortalServer.start()
         if (autoAp) {
             progress("تشغيل الهوتسبوت...")
             ensureSoftAp(context, effectiveSsid)
@@ -187,6 +188,7 @@ object VmManager {
     }
 
     fun stopVm() {
+        PortalServer.stop()
         runCatching { qmpCommand("quit") }
         val pid = pidNumber()
         var waited = 0
@@ -259,10 +261,11 @@ object VmManager {
             "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
                 "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
         )
-        RootShell.runOk(
-            "iptables -t nat -C VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
-                "iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.88.2:80"
-        )
+        RootShell.runOk("iptables -t nat -F VMHS")
+        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
+        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+        ensurePortalInput()
     }
 
     /** تحديث استثناءات بوابة الهوتسبوت: عناوين العملاء المسجلين دخول بتعدي HTTP بتاعها من غير تحويل للبوابة. */
@@ -271,7 +274,16 @@ object VmManager {
         for (ip in activeIps) {
             RootShell.runOk("iptables -t nat -A VMHS -s $ip -j RETURN")
         }
-        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.88.2:80")
+        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
+        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+    }
+
+    /** سماح حزم نقطة الاتصال لخادم تحويل البوابة المحلي (فايروول أندرويد بيمنعها افتراضيًا). */
+    fun ensurePortalInput() {
+        if (!RootShell.runOk("iptables -C INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT 2>/dev/null")) {
+            RootShell.runOk("iptables -I INPUT 1 -i swlan0 -p tcp --dport 18080 -j ACCEPT")
+        }
     }
 
     /** مصدر نت المحاكي: APII من الإعدادات (auto/wifi/data) — بيجبر سوكيتات QEMU (روت) على جدول شبكة معين. */
@@ -366,6 +378,7 @@ object VmManager {
         RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
+        RootShell.runOk("iptables -D INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
         RootShell.runOk("iptables -t nat -F VMHS")
         RootShell.runOk("iptables -t nat -X VMHS")
@@ -551,6 +564,7 @@ object VmManager {
      * وآخر حل QMP quit — عشان القرص ما يبوظش بسبب قطع مفاجئ.
      */
     fun stopVmSafe(password: String, context: Context? = null) {
+        PortalServer.stop()
         try {
             MikroApi(password = password).use { api ->
                 api.login()

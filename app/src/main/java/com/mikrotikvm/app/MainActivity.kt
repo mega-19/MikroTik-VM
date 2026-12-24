@@ -1777,8 +1777,6 @@ private fun App(
                     dynamic = dynamic, onDynamic = setDynamic,
                     ramMb = ramMb,
                     onRam = { ramMb = it; prefs.edit().putInt("vm_ram", it).apply(); logEvent("${s.ramLabel}: $it MB") },
-                    autoAp = autoAp,
-                    onAutoAp = { autoAp = it; prefs.edit().putBoolean("vm_autoap", it).apply() },
                     apBand = apBand,
                     onApBand = { band ->
                         apBand = band
@@ -2899,7 +2897,6 @@ private fun SettingsTab(
     themeMode: String, onThemeMode: (String) -> Unit,
     dynamic: Boolean, onDynamic: (Boolean) -> Unit,
     ramMb: Int, onRam: (Int) -> Unit,
-    autoAp: Boolean, onAutoAp: (Boolean) -> Unit,
     apBand: String, onApBand: (String) -> Unit,
     netSource: String, onNetSource: (String) -> Unit,
     ssid: String, onSsid: (String) -> Unit,
@@ -2950,10 +2947,6 @@ private fun SettingsTab(
                 }
             }
             Text(s.ramHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.autoApLabel, Modifier.weight(1f))
-                Switch(checked = autoAp, onCheckedChange = onAutoAp)
-            }
             HorizontalDivider()
             Text(s.netSourceTitle, style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -198,6 +198,7 @@ object VmManager {
 
     fun stopVm() {
         PortalServer.stop()
+        stopSoftApCmd()
         runCatching { qmpCommand("quit") }
         val pid = pidNumber()
         var waited = 0
@@ -788,10 +789,7 @@ object VmManager {
             Thread.sleep(1500)
         }
         removeNetworkRules()
-        if (context != null) {
-            val p = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
-            if (p.getBoolean("vm_autoap", true)) stopSoftApCmd()
-        }
+        stopSoftApCmd()
     }
 
     // ---------- تثبيت ISO وتجهيز تلقائي ----------

@@ -177,6 +177,21 @@ object PortalServer {
                     val dst = URLEncoder.encode("http://$host$rawPath", "UTF-8")
                     respond(302, "Found", "http://portal.local/login?dst=$dst")
                 }
+                path.startsWith("/webfig") || path == "/jsproxy" || path.startsWith("/rest/") -> {
+                    // الويبفيج من عنوان البوابة نفسه (portal.local/webfig): بيعدي لخدمة www في الضيف (بورت 80)
+                    // عشان العميل مش محتاج يوصل لعنوان الضيف الداخلي 192.168.88.2 (ممكن يضيع في راوت تاني).
+                    val base = if (host == "192.168.215.235") "http://192.168.215.235" else "http://portal.local"
+                    if (auth) {
+                        // جلسة الويبفيج مربوطة باتصال العميل (IP+port): بنثبت منفذ المصدر لطلبات الـAPI
+                        val isApi = path == "/jsproxy" || path.startsWith("/rest/")
+                        if (!proxy(client, clientIp, method, rawPath, lines, body, destPort = 80, fixedSport = if (isApi) fixedSportFor(clientIp) else null)) {
+                            respond(302, "Found", "http://192.168.88.2$rawPath")
+                        }
+                    } else {
+                        val dst = URLEncoder.encode("$base$rawPath", "UTF-8")
+                        respond(302, "Found", "$base/login?dst=$dst")
+                    }
+                }
                 path == "/" || path == "/index.html" -> {
                     // نفس العنوان اللي العميل كتبه: آي بي البوابة أو الاسم portal.local
                     val base = if (host == "192.168.215.235") "http://192.168.215.235" else "http://portal.local"
@@ -202,6 +217,13 @@ object PortalServer {
         }
     }
 
+    /** منفذ مصدر ثابت لكل عميل لطلبات جلسة الويبفيج (jsproxy/rest) — الجلسة مربوطة بـ(IP,port). */
+    private fun fixedSportFor(ip: String): Int {
+        var h = 0
+        for (c in ip) h = h * 31 + c.code
+        return 40000 + (h and 0x3FFF)
+    }
+
     /**
      * تعدية الطلب لسيرفلت الضيف بهوية العميل: سوكت مرتبط بآي بي التليفون على TAP ومنفذ معلوم،
      * وقاعدة SNAT مؤقتة على نفس المنفذ بتغيّر المصدر لآي بي العميل قبل الخروج للضيف.
@@ -215,6 +237,8 @@ object PortalServer {
         rawPath: String,
         headerLines: List<String>,
         body: ByteArray,
+        destPort: Int? = null,
+        fixedSport: Int? = null,
     ): Boolean {
         if (clientIp.isBlank() || clientIp.contains(":")) return false
         var stage = "bind"
@@ -223,9 +247,17 @@ object PortalServer {
         return try {
             val up = Socket()
             upstream = up
-            up.bind(InetSocketAddress("192.168.88.1", 0))
+            if (fixedSport != null) {
+                try {
+                    up.bind(InetSocketAddress("192.168.88.1", fixedSport))
+                } catch (_: Exception) {
+                    up.bind(InetSocketAddress("192.168.88.1", 0))
+                }
+            } else {
+                up.bind(InetSocketAddress("192.168.88.1", 0))
+            }
             val sport = up.localPort
-            val port = currentServletPort
+            val port = destPort ?: currentServletPort
             val rule = "-o taplan0 -p tcp -s 192.168.88.1 --sport $sport --dport $port -j SNAT --to-source $clientIp"
             snatRule = rule
             var snatOk = RootShell.runOk("iptables -t nat -A POSTROUTING $rule")

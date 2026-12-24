@@ -476,6 +476,11 @@ private data class S(
     val versionTooOld: String,
     val versionOldWarn: String,
     val versionUnknown: String,
+    val versionPickTitle: String,
+    val versionPickHint: String,
+    val versionAuto: String,
+    val versionOther5: String,
+    val versionOld3: String,
     val diskSizeLabel: String,
     val credsTitle: String,
     val credsHint: String,
@@ -683,6 +688,11 @@ private val ArStrings = S(
     versionTooOld = "الإصدار ده غير مدعوم.",
     versionOldWarn = "نسخة قديمة: التطبيق هيجرب يشغلها، بس ظهور تسجيل الدخول التلقائي مش مضمون عليها (المختبر الناجح يبدأ من 5.15).",
     versionUnknown = "تعذر التعرف على إصدار مايكروتك من اسم الملف — يجب اختيار نسخة مايكروتك x86 مدعومة، وتأكد إن اسم الملف فيه رقم الإصدار مثل mikrotik-6.49.iso",
+    versionPickTitle = "نسخة المايكروتك اللي هشتغل عليها",
+    versionPickHint = "اختار النسخة الأقرب لملفك — دي بتحدد نوع الماكينة المناسب والتحذيرات. أو سيبها «تلقائي» وتتاخد من اسم الملف.",
+    versionAuto = "تلقائي",
+    versionOther5 = "5.x أقدم",
+    versionOld3 = "3.x وأقدم",
     diskSizeLabel = "مساحة القرص",
     credsTitle = "بيانات دخول النسخة الجاهزة",
     credsHint = "اكتب اسم المستخدم وكلمة السر بتوع النسخة اللي كنت شغال بيها — التطبيق هيدخل بيها ويعدّل إعداداتها عشان تشتغل على المحاكي والهوتسبوت.",
@@ -890,6 +900,11 @@ private val EnStrings = S(
     versionTooOld = "This version is not supported.",
     versionOldWarn = "Old version: the app will try to run it, but automatic sign-in appearance is not guaranteed (tested working from 5.15).",
     versionUnknown = "Could not identify a MikroTik version from the file name — you must pick a supported x86 MikroTik image, and make sure the file name contains the version like mikrotik-6.49.iso",
+    versionPickTitle = "MikroTik version I'll use",
+    versionPickHint = "Pick the closest version to your file — it sets the machine type and warnings. Or leave it on Auto from the file name.",
+    versionAuto = "Auto",
+    versionOther5 = "Older 5.x",
+    versionOld3 = "3.x & older",
     diskSizeLabel = "Disk size",
     credsTitle = "Ready image login credentials",
     credsHint = "Enter the username and password of the image you were using — the app will log in with them and adapt its settings for the emulator and hotspot.",
@@ -1017,6 +1032,7 @@ private fun App(
     var wizardFileName by remember { mutableStateOf<String?>(null) }
     var wizardMajor by remember { mutableStateOf(0) }
     var wizardMinor by remember { mutableStateOf(0) }
+    var wizardVersionChoice by remember { mutableStateOf("auto") }
     var wizardTmp by remember { mutableStateOf<java.io.File?>(null) }
     val eventLog = remember { mutableStateListOf<String>() }
     var prevRunning by remember { mutableStateOf(false) }
@@ -1431,6 +1447,18 @@ private fun App(
     }
 
     /** بدء معالج الإعداد: تثبيت/استيراد النسخة المختارة ثم تشغيل المحاكي من صفحة التحكم. */
+    /** النسخة الفعالة: اختيار المستخدم الصريح من أزرار النسخة، أو المستخرجة من اسم الملف في وضع «تلقائي». */
+    fun effectiveVersion(): Pair<Int, Int> = when (wizardVersionChoice) {
+        "6.49" -> 6 to 49
+        "5.26" -> 5 to 26
+        "5.20" -> 5 to 20
+        "5.15" -> 5 to 15
+        "5x" -> 5 to 10
+        "4x" -> 4 to 17
+        "3x" -> 3 to 0
+        else -> wizardMajor to wizardMinor
+    }
+
     fun startWizard() {
         val tmp = wizardTmp ?: run {
             setupMsg = s.needFileFirst
@@ -1444,9 +1472,9 @@ private fun App(
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 if (wizardMode == "iso") {
-                    VmManager.prepareIsoInstall(context, tmp, wizardMajor, diskSizeMb)
+                    VmManager.prepareIsoInstall(context, tmp, effectiveVersion().first, diskSizeMb)
                 } else {
-                    VmManager.importDisk(context, tmp, wizardMajor)
+                    VmManager.importDisk(context, tmp, effectiveVersion().first)
                 }
             }
             busy = null
@@ -1695,8 +1723,10 @@ private fun App(
                         setupMsg = null
                     },
                     fileName = wizardFileName,
-                    major = wizardMajor,
-                    minor = wizardMinor,
+                    major = effectiveVersion().first,
+                    minor = effectiveVersion().second,
+                    versionChoice = wizardVersionChoice,
+                    onVersionChoice = { wizardVersionChoice = it },
                     diskSizeMb = diskSizeMb,
                     onDiskSize = { diskSizeMb = it },
                     ramMb = ramMb,
@@ -1949,6 +1979,8 @@ private fun WizardScreen(
     fileName: String?,
     major: Int,
     minor: Int,
+    versionChoice: String,
+    onVersionChoice: (String) -> Unit,
     diskSizeMb: Int,
     onDiskSize: (Int) -> Unit,
     ramMb: Int,
@@ -2009,6 +2041,41 @@ private fun WizardScreen(
                 label = { Text(s.sourceDisk) }, modifier = Modifier.weight(1f),
             )
         }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(s.versionPickTitle, style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("6.49.x" to "6.49", "5.26" to "5.26", "5.20" to "5.20", "5.15" to "5.15").forEach { (label, key) ->
+                        FilterChip(
+                            selected = versionChoice == key, onClick = { onVersionChoice(key) },
+                            label = { Text(label) }, modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = versionChoice == "5x", onClick = { onVersionChoice("5x") },
+                        label = { Text(s.versionOther5) }, modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = versionChoice == "4x", onClick = { onVersionChoice("4x") },
+                        label = { Text("4.x") }, modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = versionChoice == "3x", onClick = { onVersionChoice("3x") },
+                        label = { Text(s.versionOld3) }, modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = versionChoice == "auto", onClick = { onVersionChoice("auto") },
+                        label = { Text(s.versionAuto) }, modifier = Modifier.weight(1f),
+                    )
+                }
+                Text(
+                    s.versionPickHint, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Button(
             onClick = onPickFile, enabled = busy == null,
             modifier = Modifier.fillMaxWidth().height(54.dp),
@@ -2046,7 +2113,7 @@ private fun WizardScreen(
                 s.versionTooOld, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium,
             )
-            fileName != null && (major in 2..4 || (major == 5 && minor < 15)) -> Text(
+            (major in 2..4 || (major == 5 && minor < 15)) -> Text(
                 s.versionOldWarn, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

@@ -1531,6 +1531,8 @@ private fun App(
                                     if (u !in nowSet) logEvent("${s.clientLeft}: $u")
                                 }
                                 prevActiveUsers = nowSet
+                                val activeIps = polled.second.mapNotNull { it["address"] }
+                                withContext(Dispatchers.IO) { VmManager.updateHotspotExemptions(activeIps) }
                             } catch (_: Exception) {
                             }
                         }

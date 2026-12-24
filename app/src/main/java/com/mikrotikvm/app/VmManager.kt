@@ -251,6 +251,27 @@ object VmManager {
             "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
                 "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80"
         )
+        // التقاط HTTP العملاء غير المسجلين وتحويله لبوابة الضيف: كشف البوابة التلقائي في الأجهزة
+        // بيطلب عناوين خارجية (generate_204)، وبدون التقاطها من الموبايل الطلب بيعدي من NAT التليفون
+        // مباشرة فالصفحة ما تظهرش تلقائيًا أبدًا. العملاء المسجلون مستثنون عبر سلسلة VMHS (بتتحدث من الاستطلاع).
+        RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
+        RootShell.runOk(
+            "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
+                "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
+        )
+        RootShell.runOk(
+            "iptables -t nat -C VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
+                "iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.88.2:80"
+        )
+    }
+
+    /** تحديث استثناءات بوابة الهوتسبوت: عناوين العملاء المسجلين دخول بتعدي HTTP بتاعها من غير تحويل للبوابة. */
+    fun updateHotspotExemptions(activeIps: List<String>) {
+        RootShell.runOk("iptables -t nat -F VMHS")
+        for (ip in activeIps) {
+            RootShell.runOk("iptables -t nat -A VMHS -s $ip -j RETURN")
+        }
+        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.88.2:80")
     }
 
     /** مصدر نت المحاكي: APII من الإعدادات (auto/wifi/data) — بيجبر سوكيتات QEMU (روت) على جدول شبكة معين. */
@@ -345,6 +366,9 @@ object VmManager {
         RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
+        RootShell.runOk("iptables -t nat -F VMHS")
+        RootShell.runOk("iptables -t nat -X VMHS")
     }
 
     fun softApUp(): Boolean =

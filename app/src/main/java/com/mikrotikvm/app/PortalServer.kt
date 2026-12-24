@@ -192,7 +192,11 @@ object PortalServer {
             val respLines = respHeader.split("\r\n")
             val statusLine = respLines.firstOrNull()?.ifBlank { "HTTP/1.1 502 Bad Gateway" }
                 ?: "HTTP/1.1 502 Bad Gateway"
-            val respBody = readBody(upIn, respLines)
+            var respBody = readBody(upIn, respLines)
+            val pathOnly = rawPath.substringBefore("?")
+            if (pathOnly == "/status" || pathOnly == "/status.html") {
+                respBody = rewriteStatusIp(respBody, clientIp)
+            }
             val resp = StringBuilder("$statusLine\r\n")
             for (line in respLines.drop(1)) {
                 val name = line.substringBefore(":").trim().lowercase()
@@ -217,6 +221,17 @@ object PortalServer {
             runCatching { upstream?.close() }
             snatRule?.let { RootShell.runOk("iptables -t nat -D POSTROUTING $it 2>/dev/null; true") }
         }
+    }
+
+    /**
+     * الضيف بيعرض في صفحة الحالة آي بي الجلسة المسجل عنده، وده ممكن يتأخر عن آي بي العميل
+     * الحالي لو الآي بي اتغير بعد الدخول. بنعرض آي بي العميل الحالي (مصدر الطلب نفسه).
+     */
+    private fun rewriteStatusIp(body: ByteArray, ip: String): ByteArray {
+        val text = String(body, Charsets.ISO_8859_1)
+        val regex = Regex("(?i)(<td>\\s*IP address\\s*</td>\\s*<td>)[^<]*(</td>)")
+        val replaced = regex.replace(text) { "${it.groupValues[1]}$ip${it.groupValues[2]}" }
+        return if (replaced == text) body else replaced.toByteArray(Charsets.ISO_8859_1)
     }
 
     private fun readBody(input: InputStream, respLines: List<String>): ByteArray {

@@ -212,6 +212,22 @@ object VmManager {
         removeNetworkRules()
     }
 
+    /** إيقاف إجباري فوري: quit عبر QMP من غير انتظار، وقتل العملية على طول — للخروج أثناء الإقلاع. */
+    fun forceStopVm(context: Context? = null) {
+        PortalServer.stop()
+        context?.let { runCatching { it.stopService(Intent(it, PortalService::class.java)) } }
+        runCatching { qmpCommand("quit") }
+        val pid = pidNumber()
+        if (pid != null) {
+            RootShell.runOk("kill $pid")
+            Thread.sleep(1200)
+            if (pidAlive()) RootShell.runOk("kill -9 $pid")
+            Thread.sleep(600)
+        }
+        removeNetworkRules()
+        stopSoftApCmd()
+    }
+
     private fun pidNumber(): Int? {
         val out = RootShell.run("cat ${RootShell.q("$TMP_DIR/qemu.pid")} 2>/dev/null").second
         return out.trim().toIntOrNull()
@@ -612,6 +628,12 @@ object VmManager {
     }
 
     private fun convertToQcow2(context: Context, src: File, format: String, dest: File): Boolean {
+        // مهم: الاستيراد ممكن يحصل قبل أي تشغيل (بعد مسح البيانات مثلًا) — فك المحرك الأول
+        val bin = qemuBin(context)
+        val marker = File(vmRoot(context), ".extract-ok")
+        if (!bin.exists() || !marker.exists()) {
+            ensureExtracted(context) { }
+        }
         ensureTmpRuntime(context) { }
         val tmpSrc = File(context.filesDir, "import-disk.$format")
         src.copyTo(tmpSrc, overwrite = true)

@@ -481,6 +481,11 @@ private data class S(
     val versionAuto: String,
     val versionOther5: String,
     val versionOld3: String,
+    val forceStopTitle: String,
+    val forceStopMsg: String,
+    val forceStopConfirm: String,
+    val forceStopping: String,
+    val importFailed: String,
     val diskSizeLabel: String,
     val credsTitle: String,
     val credsHint: String,
@@ -693,6 +698,11 @@ private val ArStrings = S(
     versionAuto = "تلقائي",
     versionOther5 = "5.x أقدم",
     versionOld3 = "3.x وأقدم",
+    forceStopTitle = "إيقاف إجباري؟",
+    forceStopMsg = "المحاكي هيتقفل فورًا من غير إطفاء نضيف من المايكروتك. ده مفيد لو لسه بيقلع وعايز تقفله في النص، بس ممكن يبوظ القرص لو كان شغال طبيعي. متأكد؟",
+    forceStopConfirm = "إيقاف إجباري",
+    forceStopping = "إيقاف إجباري جارٍ...",
+    importFailed = "فشل استيراد/تثبيت النسخة — تأكد إن الملف قرص مايكروتك صالح (VDI/VMDK/VHD/qcow2/OVA).",
     diskSizeLabel = "مساحة القرص",
     credsTitle = "بيانات دخول النسخة الجاهزة",
     credsHint = "اكتب اسم المستخدم وكلمة السر بتوع النسخة اللي كنت شغال بيها — التطبيق هيدخل بيها ويعدّل إعداداتها عشان تشتغل على المحاكي والهوتسبوت.",
@@ -905,6 +915,11 @@ private val EnStrings = S(
     versionAuto = "Auto",
     versionOther5 = "Older 5.x",
     versionOld3 = "3.x & older",
+    forceStopTitle = "Force stop?",
+    forceStopMsg = "The emulator will be killed immediately without a clean guest shutdown. This is useful mid-boot, but it can corrupt the disk if the guest was running normally. Continue?",
+    forceStopConfirm = "Force stop",
+    forceStopping = "Force stopping...",
+    importFailed = "Import/install failed — make sure the file is a valid MikroTik disk (VDI/VMDK/VHD/qcow2/OVA).",
     diskSizeLabel = "Disk size",
     credsTitle = "Ready image login credentials",
     credsHint = "Enter the username and password of the image you were using — the app will log in with them and adapt its settings for the emulator and hotspot.",
@@ -1485,8 +1500,8 @@ private fun App(
                 setupMsg = null
                 startVmAction()
             } else {
-                setupMsg = s.apiErrorPrefix + wizardMode
-                logEvent(s.apiErrorPrefix + wizardMode)
+                setupMsg = s.importFailed
+                logEvent(s.importFailed)
             }
         }
     }
@@ -1779,10 +1794,10 @@ private fun App(
                     onStart = { startVmAction() },
                     onStop = {
                         guestReady = false; bootStartMs = null; bootElapsedSec = 0
-                        busy = s.safeStopping
-                        logEvent(s.safeStopping)
+                        busy = s.forceStopping
+                        logEvent(s.forceStopping)
                         scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { VmManager.stopVmSafe(effectivePass(), context) } }
+                            runCatching { withContext(Dispatchers.IO) { VmManager.forceStopVm(context) } }
                             busy = null
                             refreshVmStatus()
                             logEvent(s.stopped)
@@ -2226,6 +2241,7 @@ private fun ControlTab(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    var showForceStop by remember { mutableStateOf(false) }
     LaunchedEffect(events.size) {
         if (events.isNotEmpty()) listState.animateScrollToItem(events.size - 1)
     }
@@ -2305,7 +2321,7 @@ private fun ControlTab(
                         Text(s.startVm)
                     }
                     Button(
-                        onClick = onStop, enabled = vmRunning && busy == null,
+                        onClick = { showForceStop = true }, enabled = vmRunning,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.weight(1f).height(56.dp),
                     ) {
@@ -2315,6 +2331,22 @@ private fun ControlTab(
                     }
                 }
             }
+        }
+        if (showForceStop) {
+            AlertDialog(
+                onDismissRequest = { showForceStop = false },
+                title = { Text(s.forceStopTitle) },
+                text = { Text(s.forceStopMsg) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showForceStop = false
+                        onStop()
+                    }) { Text(s.forceStopConfirm) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showForceStop = false }) { Text(s.cancel) }
+                },
+            )
         }
         Spacer(Modifier.height(10.dp))
         Card(Modifier.fillMaxWidth()) {

@@ -43,20 +43,26 @@ object VmManager {
     private fun diskFile(context: Context) = File(context.filesDir, "disk.qcow2")
     private fun qemuBin(context: Context) = File(usrDir(context), "bin/qemu-system-i386")
 
+    /** ترجمة رسائل التقدم حسب لغة التطبيق المحفوظة (عشان السجل الحي يبقى بلغة المستخدم). */
+    private fun tr(context: Context, ar: String, en: String): String {
+        val lang = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getString("lang", "ar") ?: "ar"
+        return if (lang == "en") en else ar
+    }
+
     // ---------- فك الـ assets ----------
 
     fun ensureExtracted(context: Context, progress: (String) -> Unit) {
         val bin = qemuBin(context)
         val marker = File(vmRoot(context), ".extract-ok")
         if (!bin.exists() || !marker.exists()) {
-            progress("فك ملفات المحاكي (أول مرة)...")
+            progress(tr(context, "فك ملفات المحاكي (أول مرة)...", "Extracting emulator files (first time)..."))
             val dest = vmRoot(context)
             dest.deleteRecursively()
             dest.mkdirs()
             context.assets.open("vm.tar").use { input ->
                 TarExtractor.extract(BufferedInputStream(input), dest)
             }
-            if (!bin.exists()) throw java.io.IOException("فشل فك ملفات المحاكي: bin/qemu-system-i386 مش موجود")
+            if (!bin.exists()) throw java.io.IOException(tr(context, "فشل فك ملفات المحاكي: bin/qemu-system-i386 مش موجود", "Emulator extraction failed: bin/qemu-system-i386 missing"))
             marker.writeText("ok")
         }
         val disk = diskFile(context)
@@ -67,7 +73,7 @@ object VmManager {
             false
         }
         if ((!disk.exists() || disk.length() == 0L) && !pendingIso && hasBundledDisk) {
-            progress("نسخ قرص المايكروتك...")
+            progress(tr(context, "نسخ قرص المايكروتك...", "Copying MikroTik disk..."))
             context.assets.open("disk.qcow2").use { input ->
                 disk.outputStream().use { input.copyTo(it) }
             }
@@ -79,7 +85,7 @@ object VmManager {
         RootShell.runOk("mkdir -p ${RootShell.q(TMP_DIR)}")
         val tmpBin = "$TMP_DIR/usr/bin/qemu-system-i386"
         if (!RootShell.fileExists(tmpBin)) {
-            progress("نسخ المحاكي لمجلد التشغيل (أول مرة)...")
+            progress(tr(context, "نسخ المحاكي لمجلد التشغيل (أول مرة)...", "Copying emulator to runtime folder (first time)..."))
             RootShell.runOk("cp -a ${RootShell.q(usrDir(context).absolutePath)} ${RootShell.q("$TMP_DIR/usr")}")
         }
         val tmpImg = "$TMP_DIR/usr/bin/qemu-img"
@@ -89,7 +95,7 @@ object VmManager {
         }
         val tmpDisk = "$TMP_DIR/disk.qcow2"
         if (!RootShell.fileExists(tmpDisk)) {
-            progress("نسخ قرص المايكروتك لمجلد التشغيل...")
+            progress(tr(context, "نسخ قرص المايكروتك لمجلد التشغيل...", "Copying MikroTik disk to runtime folder..."))
             RootShell.runOk("cp ${RootShell.q(diskFile(context).absolutePath)} ${RootShell.q(tmpDisk)}")
         }
         RootShell.runOk("chmod 755 ${RootShell.q(tmpBin)}")
@@ -143,7 +149,7 @@ object VmManager {
         if (qmpStatus() == true) return true
         val effectiveSsid = ssid.ifBlank { "MiniTest" }
         if (!hasDisk(context)) {
-            progress("اختر نسخة مايكروتك أولاً من الأعلى")
+            progress(tr(context, "اختر نسخة مايكروتك أولاً من الأعلى", "Pick a MikroTik image first (above)"))
             return false
         }
         ensureExtracted(context, progress)
@@ -160,7 +166,7 @@ object VmManager {
             provisionGuest(context, user, if (freshInstall) "" else pass, pass, ramMb, progress)
         }
         writeRunScript(context, ramMb)
-        progress("تشغيل المحاكي...")
+        progress(tr(context, "تشغيل المحاكي...", "Starting emulator..."))
         val launched = RootShell.runBackground(
             "nohup sh ${RootShell.q("$TMP_DIR/run.sh")} > ${RootShell.q("$TMP_DIR/qemu.log")} 2>&1 &"
         )
@@ -171,7 +177,7 @@ object VmManager {
             Thread.sleep(1000); qmpAttempts++
         }
         if (qmpStatus() == null) return false
-        progress("ضبط الشبكة...")
+        progress(tr(context, "ضبط الشبكة...", "Configuring network..."))
         applyNetwork(context)
         applyNetSource(context, progress)
         runCatching {
@@ -179,7 +185,7 @@ object VmManager {
         }
         PortalServer.start()
         if (autoAp) {
-            progress("تشغيل الهوتسبوت...")
+            progress(tr(context, "تشغيل الهوتسبوت...", "Starting hotspot..."))
             ensureSoftAp(context, effectiveSsid)
         }
         // DHCP من المايكروتك نفسه (اختياري من الإعدادات): مرحّل + إيقاف dnsmasq بتاع أندرويد
@@ -347,14 +353,14 @@ object VmManager {
                     RootShell.runOk("svc wifi enable")
                     RootShell.runOk("ip rule del priority 900")
                     if (RootShell.runOk("ip rule add uidrange 0-0 lookup wlan0 priority 900")) {
-                        progress("مصدر النت: الواي فاي (تم تثبيت مسار المحاكي على كارت الوايفاي)")
+                        progress(tr(context, "مصدر النت: الواي فاي (تم تثبيت مسار المحاكي على كارت الوايفاي)", "Internet source: Wi-Fi (emulator route pinned to Wi-Fi adapter)"))
                     } else {
-                        progress("مصدر النت: الواي فاي (تعذر تثبيت المسار — المسار الافتراضي)")
+                        progress(tr(context, "مصدر النت: الواي فاي (تعذر تثبيت المسار — المسار الافتراضي)", "Internet source: Wi-Fi (could not pin route — using default route)"))
                     }
                 }
                 "data" -> {
                     RootShell.runOk("svc data enable")
-                    progress("مصدر النت: بيانات الموبايل — البحث عن جدول شبكة البيانات...")
+                    progress(tr(context, "مصدر النت: بيانات الموبايل — البحث عن جدول شبكة البيانات...", "Internet source: Mobile data — looking for the mobile data table..."))
                     var table: String? = null
                     var tries = 0
                     while (table == null && tries < 6) {
@@ -366,14 +372,14 @@ object VmManager {
                     RootShell.runOk("ip rule del priority 900")
                     if (table != null) {
                         RootShell.runOk("ip rule add uidrange 0-0 lookup $table priority 900")
-                        progress("مصدر النت: بيانات الموبايل (جدول $table)")
+                        progress(tr(context, "مصدر النت: بيانات الموبايل (جدول $table)", "Internet source: Mobile data (table $table)"))
                     } else {
-                        progress("تحذير: لم يتم العثور على شبكة بيانات موبايل — تأكد من شريحة البيانات، وسيكمل التشغيل على المسار الافتراضي")
+                        progress(tr(context, "تحذير: لم يتم العثور على شبكة بيانات موبايل — تأكد من شريحة البيانات، وسيكمل التشغيل على المسار الافتراضي", "Warning: no mobile data network found — check your SIM data, startup will continue on the default route"))
                     }
                 }
             }
         } catch (e: Exception) {
-            progress("تنبيه مصدر النت: ${e.message ?: ""}")
+            progress(tr(context, "تنبيه مصدر النت: ${e.message ?: ""}", "Internet source notice: ${e.message ?: ""}"))
         }
     }
 
@@ -837,13 +843,13 @@ object VmManager {
 
     /** تثبيت RouterOS من ISO على القرص الفاضي بأتمتة مفاتيح المثبّت (نفس تسلسل التجربة اليدوية). */
     /** نوم متقطع مع تحديث تقدم كل 10 ثواني عشان السجل الحي يبين إن العملية لسه شغالة. */
-    private fun sleepWithProgress(totalSec: Int, label: String, progress: (String) -> Unit) {
+    private fun sleepWithProgress(context: Context, totalSec: Int, label: String, progress: (String) -> Unit) {
         var done = 0
         while (done < totalSec) {
             val step = minOf(10, totalSec - done)
             Thread.sleep(step * 1000L)
             done += step
-            progress("$label ${done}/${totalSec} ث")
+            progress(tr(context, "$label ${done}/${totalSec} ث", "$label ${done}/${totalSec}s"))
         }
     }
 
@@ -860,16 +866,16 @@ object VmManager {
         RootShell.runOk("rm -f ${RootShell.q("$TMP_DIR/disk.raw")}")
         RootShell.runOk("LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img create -f raw ${RootShell.q("$TMP_DIR/disk.raw")} ${sizeMb}M")
         writeInstallScript(context, ramMb)
-        progress("تثبيت المايكروتك من ISO (كام دقيقة)...")
+        progress(tr(context, "تثبيت المايكروتك من ISO (كام دقيقة)...", "Installing MikroTik from ISO (a few minutes)..."))
         if (!launchScript("run-install.sh", "install.log")) return
         if (!waitQmpUp(30)) return
-        sleepWithProgress(120, "انتظار إقلاع مثبت النسخة من القرص المضغوط...", progress)
+        sleepWithProgress(context, 120, tr(context, "انتظار إقلاع مثبت النسخة من القرص المضغوط...", "Waiting for the installer to boot from CD..."), progress)
         qmpType("a"); Thread.sleep(2000)
         qmpType("i"); Thread.sleep(4000)
         qmpType("n"); Thread.sleep(4000)
         qmpType("y")
-        progress("جارٍ تثبيت الحزم...")
-        sleepWithProgress(300, "تثبيت حزم RouterOS على القرص...", progress)
+        progress(tr(context, "جارٍ تثبيت الحزم...", "Installing packages..."))
+        sleepWithProgress(context, 300, tr(context, "تثبيت حزم RouterOS على القرص...", "Installing RouterOS packages to disk..."), progress)
         qmpType("\n")
         Thread.sleep(15_000)
         runCatching { qmpCommand("quit") }
@@ -993,7 +999,7 @@ object VmManager {
         var waited = 0
         while (waited < maxSec) {
             Thread.sleep(5000); waited += 5
-            progress("انتظار شاشة دخول المايكروتك... ${waited} ث")
+            progress(tr(context, "انتظار شاشة دخول المايكروتك... ${waited} ث", "Waiting for MikroTik login screen... ${waited}s"))
             runCatching { shot.delete() }
             if (!qmpHuman("screendump ${shot.absolutePath}")) continue
             if (!shot.exists()) continue
@@ -1014,7 +1020,7 @@ object VmManager {
         ramMb: Int,
         progress: (String) -> Unit,
     ) {
-        progress("تجهيز نسخة المايكروتك للتشغيل...")
+        progress(tr(context, "تجهيز نسخة المايكروتك للتشغيل...", "Preparing MikroTik image for use..."))
         writeRunScript(context, ramMb)
         if (!launchScript("run.sh", "provision.log")) return
         if (!waitQmpUp(30)) return
@@ -1052,7 +1058,7 @@ object VmManager {
             "/ip dns static add name=portal.local address=192.168.215.235",
         )
         for (cmd in commands) {
-            progress("تنفيذ على المايكروتك: ${cmd.take(48)}")
+            progress(tr(context, "تنفيذ على المايكروتك: ${cmd.take(48)}", "Running on MikroTik: ${cmd.take(48)}"))
             qmpType(cmd + "\n")
             Thread.sleep(2500)
         }

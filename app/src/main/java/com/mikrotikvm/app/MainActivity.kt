@@ -1466,7 +1466,7 @@ private fun App(
             val current = busy ?: break
             val start = bootStartMs
             val sec = if (start != null) ((System.currentTimeMillis() - start) / 1000).toInt() else 0
-            logEvent("+${sec}ث $current")
+            logEvent(if (lang == "en") "+${sec}s $current" else "+${sec}ث $current")
             delay(1000)
         }
     }

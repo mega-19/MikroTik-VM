@@ -52,7 +52,7 @@ clients to the login page and authenticated clients to the status page.
   keyboard (Enter/Ctrl+C/Tab/arrows) to type console commands.
 - **Web tab** — in-app browser for WebFig (touch zoom, desktop/mobile UA, external
   browser button). From other devices on the hotspot, WebFig is reachable at
-  `http://192.168.88.2/` **after** hotspot sign-in, just like a real router.
+  `http://portal.local/webfig/` (or `http://192.168.215.235/webfig/`) **after** hotspot sign-in, just like a real router.
 - **Live log, device/VM stats, interface speeds** (API counters with SNMP fallback),
   safe shutdown, low-battery/overheat auto-stop.
 - **Disk backup/export & import, change RouterOS version, full data wipe** from settings.
@@ -102,7 +102,7 @@ Client phone/laptop ──Wi‑Fi──► Android SoftAP (192.168.215.235)
    notification (the Control tab shows live step-by-step progress).
 4. Create hotspot users (MikroTik tab templates don't manage users — use WebFig
    at `http://127.0.0.1:8080/` inside the Web tab, or WinBox/WebFig from a client
-   after sign-in at `http://192.168.88.2/`).
+   after sign-in at `http://portal.local/webfig/`).
 5. Clients join the hotspot SSID, open/sign-in at `http://portal.local/` (or the
    captive notification), and land on the status page after login.
 
@@ -209,7 +209,7 @@ MikroTik API وبيعرض الإحصائيات والتحكم من واجهة Ma
   جوه الضيف، أو ارفع مجلد هوتسبوت بتاعك ZIP، أو ارجع للأصلي في أي وقت.
 - تبويب **المحاكي (Console)**: لقطة شاشة حية لشاشة الضيف + لوحة مفاتيح لكتابة
   أوامر الكونسول. وتبويب **الويب**: WebFig جوه التطبيق (تكبير باللمس ووضع كمبيوتر/موبايل).
-  ومن أي جهاز تاني على الشبكة الويبفيج بيفتح على `http://192.168.88.2/` **بعد**
+  ومن أي جهاز تاني على الشبكة الويبفيج بيفتح على `http://portal.local/webfig/` **بعد**
   تسجيل دخول الهوتسبوت — زي الراوتر الحقيقي بالظبط.
 - سجل مباشر مفصّل، إحصائيات جهاز ومحاكي وسرعات واجهات، إيقاف آمن تلقائي عند
   انخفاض البطارية أو السخونية، نسخ احتياطي واستيراد قرص، وتغيير النسخة، وحذف كامل.
@@ -250,7 +250,7 @@ MikroTik API وبيعرض الإحصائيات والتحكم من واجهة Ma
    بتجبر باسورد عند أول دخول فاضي، فالتطبيق بيكتب `test1234` وبيحفظه تلقائيًا.
 3. استنى التثبيت والتجهيز لحد إشعار «المايكروتك جاهز» (صفحة التحكم بتوريك الخطوات لحظة بلحظة).
 4. اعمل مستخدمي هوتسبوت من WebFig (تبويب الويب جوه التطبيق على `127.0.0.1:8080`،
-   أو من جهاز عميل بعد الدخول على `192.168.88.2`).
+   أو من جهاز عميل بعد الدخول على `portal.local/webfig`).
 5. العميل يتصل بالشبكة ويسجل من إشعار البوابة أو بكتابة `portal.local` — وبعد الدخول
    هيلاقي صفحة الحالة.
 

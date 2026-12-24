@@ -3000,7 +3000,7 @@ private fun WebTab(s: S) {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            "http://192.168.88.2/",
+            "http://192.168.215.235/webfig/",
             style = MaterialTheme.typography.bodyMedium,
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.primary,

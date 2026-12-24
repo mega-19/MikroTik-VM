@@ -1829,7 +1829,6 @@ private fun App(
                             }
                         }
                     },
-                    hsEnabled = hsEnabled, onHsEnabled = { hsEnabled = it },
                     settingsMsg = settingsMsg,
                     vmRunning = vmRunning,
                     onExportBackup = { exportLauncher.launch("mikrotik-vm-backup.qcow2") },
@@ -1877,27 +1876,6 @@ private fun App(
                                 prefs.edit().putBoolean("vm_dhcp_mikro", true).apply()
                                 settingsMsg = s.applied
                                 logEvent(s.dhcpEnable)
-                            } catch (e: Exception) {
-                                settingsMsg = s.apiErrorPrefix + (e.message ?: "")
-                            }
-                        }
-                    },
-                    onApplyMikro = {
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
-                                        api.login()
-                                        val hs = api.command("/ip/hotspot/print").firstOrNull()
-                                        val hsId = hs?.get(".id") ?: "*0"
-                                        api.command(
-                                            "/ip/hotspot/set",
-                                            "=.id=$hsId",
-                                            "=disabled=${if (hsEnabled) "no" else "yes"}",
-                                        )
-                                    }
-                                }
-                                settingsMsg = s.applied
                             } catch (e: Exception) {
                                 settingsMsg = s.apiErrorPrefix + (e.message ?: "")
                             }
@@ -2912,14 +2890,12 @@ private fun SettingsTab(
     onSaveLocalPass: () -> Unit,
     newAdminPass: String, onNewAdminPass: (String) -> Unit,
     onChangeAdminPass: () -> Unit,
-    hsEnabled: Boolean, onHsEnabled: (Boolean) -> Unit,
     settingsMsg: String?,
     vmRunning: Boolean,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onChangeVersion: () -> Unit,
     onWipeAll: () -> Unit,
-    onApplyMikro: () -> Unit,
     onEnableDhcp: () -> Unit,
 ) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -3009,12 +2985,6 @@ private fun SettingsTab(
         Spacer(Modifier.height(10.dp))
         // الهوتسبوت
         SettingsCard(s.hotspotSettings) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(s.hsEnabled, Modifier.weight(1f))
-                Switch(checked = hsEnabled, onCheckedChange = onHsEnabled)
-            }
-            Button(onClick = onApplyMikro, enabled = vmRunning) { Text(s.applyMikro) }
-            HorizontalDivider()
             Text(s.dhcpHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(onClick = onEnableDhcp, enabled = vmRunning) { Text(s.dhcpEnable) }
         }

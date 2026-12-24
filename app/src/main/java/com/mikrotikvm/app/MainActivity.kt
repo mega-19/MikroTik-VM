@@ -1244,7 +1244,8 @@ private fun App(
                     MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
                         val profs = api.command("/ip/hotspot/profile/print")
-                        val hs = api.command("/ip/hotspot/print").firstOrNull()
+                        val hs = api.command("/ip/hotspot/print")
+                            .let { list -> list.firstOrNull { it["name"] == "hs" } ?: list.firstOrNull() }
                         profs to hs?.get("profile")
                     }
                 }
@@ -1267,7 +1268,8 @@ private fun App(
                             api.command("/ip/service/set", "=name=ftp", "=disabled=no")
                         } catch (_: Exception) {
                         }
-                        val hs = api.command("/ip/hotspot/print").firstOrNull()
+                        val hs = api.command("/ip/hotspot/print")
+                            .let { list -> list.firstOrNull { it["name"] == "hs" } ?: list.firstOrNull() }
                         val profName = hs?.get("profile") ?: "hs-profile"
                         GuestFtp.uploadDir(
                             user = adminUser.ifBlank { "admin" },
@@ -1318,7 +1320,8 @@ private fun App(
                 withContext(Dispatchers.IO) {
                     MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
-                        val hs = api.command("/ip/hotspot/print").firstOrNull()
+                        val hs = api.command("/ip/hotspot/print")
+                            .let { list -> list.firstOrNull { it["name"] == "hs" } ?: list.firstOrNull() }
                         val profName = hs?.get("profile") ?: "hs-profile"
                         val profs = api.command("/ip/hotspot/profile/print")
                         val profId = profs.firstOrNull { it["name"] == profName }?.get(".id") ?: "*0"
@@ -1368,7 +1371,8 @@ private fun App(
                 withContext(Dispatchers.IO) {
                     MikroApi(user = adminUser.ifBlank { "admin" }, password = effectivePass()).use { api ->
                         api.login()
-                        val hs = api.command("/ip/hotspot/print").firstOrNull()
+                        val hs = api.command("/ip/hotspot/print")
+                            .let { list -> list.firstOrNull { it["name"] == "hs" } ?: list.firstOrNull() }
                         if (hs != null) {
                             hsEnabled = hs["disabled"] != "true"
                         }
@@ -1598,6 +1602,16 @@ private fun App(
                                             .getOrDefault(emptyList())
                                         val hosts = runCatching { api.command("/ip/hotspot/host/print") }
                                             .getOrDefault(emptyList())
+                                        // تعلم منفذ سيرفلت الهوتسبوت الفعلي من قواعد NAT الضيف (local-dst)
+                                        // — بس ما نكتبش فوق المنفذ المؤكد بالفحص الفعلي (ممكن يختلف عن القاعدة)
+                                        runCatching {
+                                            if (!PortalServer.servletPortConfirmed) {
+                                                api.command("/ip/firewall/nat/print")
+                                                    .firstOrNull {
+                                                        it["chain"] == "hotspot" && it["hotspot"] == "local-dst" && it["dst-port"] == "80"
+                                                    }?.get("to-ports")?.toIntOrNull()?.let { PortalServer.setServletPort(it) }
+                                            }
+                                        }
                                         Triple(ifs, act, hosts)
                                     }
                                 }

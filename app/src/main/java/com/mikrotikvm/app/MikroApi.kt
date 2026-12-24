@@ -12,14 +12,14 @@ import java.security.MessageDigest
  * الصيغة دي اتأكدت عمليًا على 5.20 (غيرها بيرجع cannot log in).
  */
 class MikroApi(
-    host: String = "127.0.0.1",
-    port: Int = 8728,
+    private val host: String = "127.0.0.1",
+    private val port: Int = 8728,
     private val user: String = "admin",
     private val password: String = "",
-    connectTimeoutMs: Int = 15_000,
-    readTimeoutMs: Int = 60_000,
+    private val connectTimeoutMs: Int = 15_000,
+    private val readTimeoutMs: Int = 60_000,
 ) : AutoCloseable {
-    private val socket = Socket()
+    private var socket = Socket()
     private lateinit var input: InputStream
 
     init {
@@ -105,6 +105,25 @@ class MikroApi(
     }
 
     fun login() {
+        try {
+            legacyLogin()
+        } catch (e: Exception) {
+            // كلمات السر المتعملة بالطريقة الحديثة (RouterOS 6.43+) الـ MD5 القديم مش بيتحقق منها —
+            // بنعيد الاتصال وبنجرب الدخول الصريح (name+password) زي الطريقة الجديدة.
+            runCatching { socket.close() }
+            socket = Socket()
+            socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            socket.soTimeout = readTimeoutMs
+            input = socket.getInputStream()
+            sendWords(listOf("/login", "=name=$user", "=password=$password"))
+            val resp = readSentence()
+            if (resp.firstOrNull() != "!done") {
+                throw IllegalStateException("login failed: $resp (legacy: ${e.message})")
+            }
+        }
+    }
+
+    private fun legacyLogin() {
         sendWords(listOf("/login", "=name=$user"))
         val first = readSentence()
         val ret = first.firstOrNull { it.startsWith("=ret=") }?.removePrefix("=ret=")

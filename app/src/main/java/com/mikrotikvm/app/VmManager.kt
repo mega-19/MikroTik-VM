@@ -331,6 +331,7 @@ object VmManager {
         }
         RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
         PortalServer.setAuthenticatedIps(activeIps.toSet())
+        if (!PortalServer.servletPortConfirmed) PortalServer.learnServletPortFromProbe()
     }
 
     /** سماح حزم نقطة الاتصال لخادم تحويل البوابة المحلي (فايروول أندرويد بيمنعها افتراضيًا). */
@@ -1111,6 +1112,12 @@ object VmManager {
             qmpType("/user set $user password=$setPass\n"); Thread.sleep(2500)
         }
         val commands = listOf(
+            // سيرفرات هوتسبوت موجودة من النسخة الأصلية (VirtualBox) بتتعارض مع سيرفر التطبيق
+            // في المنافذ والإعدادات — بنشيلها ونعمل سيرفر التطبيق من جديد، من غير لمس
+            // اليوزرات ولا البروفايلات (بتفضل زي ما هي).
+            "/ip hotspot remove hs",
+            "/ip hotspot remove hotspot1",
+            "/ip hotspot remove hotspot",
             "/ip address add address=192.168.88.2/24 interface=ether1",
             "/ip address add address=192.168.215.235/24 interface=ether1",
             "/ip dhcp-client add interface=ether2 disabled=no",

@@ -33,9 +33,81 @@ object PortalServer {
         authenticatedIps = ips
     }
 
+    /** منفذ سيرفلت الهوتسبوت في الضيف — بيُتعلم من قواعد NAT الضيف (local-dst) لأن الرقم ممكن يختلف بين النسخ/الأقراص المستوردة. */
+    @Volatile
+    var currentServletPort: Int = 64873
+
+    fun setServletPort(port: Int) {
+        if (port in 1000..65535) currentServletPort = port
+    }
+
+    @Volatile
+    var servletPortConfirmed: Boolean = false
+        private set
+
+    /**
+     * فحص فعلي لمنفذ السيرفلت: على الأقراص اللي فيها سيرفر هوتسبوت تاني قاعدة local-dst
+     * ممكن تشير لمنفذ السيرفر التاني، فبنجرب المنافذ المرشحة ونثبت اللي بيرد بصفحة الدخول (200).
+     */
+    fun learnServletPortFromProbe() {
+        if (servletPortConfirmed) return
+        val candidates = listOf(currentServletPort, 64873, 64874, 64875).distinct()
+        // الفحص بهوية عميل وهمية من شبكة الهوتسبوت (SNAT زي البروكسي) —
+        // السيرفلت مش بيخدم صفحة الدخول لطلبات جاية من آي بي التليفون نفسه (88.1).
+        val probeIp = "192.168.215.222"
+        for (port in candidates) {
+            var snatRule: String? = null
+            var sockRef: Socket? = null
+            try {
+                val sock = Socket()
+                sockRef = sock
+                sock.bind(InetSocketAddress("192.168.88.1", 0))
+                val sport = sock.localPort
+                val rule = "-o taplan0 -p tcp -s 192.168.88.1 --sport $sport --dport $port -j SNAT --to-source $probeIp"
+                snatRule = rule
+                var added = RootShell.runOk("iptables -t nat -A POSTROUTING $rule")
+                var tries = 0
+                while (!added && tries < 3) {
+                    Thread.sleep(120)
+                    tries++
+                    added = RootShell.runOk("iptables -t nat -A POSTROUTING $rule")
+                }
+                if (added) {
+                    sock.connect(InetSocketAddress("192.168.88.2", port), 2500)
+                    sock.soTimeout = 3000
+                    val req = "GET /login.html HTTP/1.1\r\nHost: portal.local\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                    val buf = ByteArrayOutputStream()
+                    val chunk = ByteArray(512)
+                    var reads = 0
+                    while (reads < 4) {
+                        val n = sock.getInputStream().read(chunk)
+                        if (n <= 0) break
+                        buf.write(chunk, 0, n)
+                        reads++
+                        if (buf.toString("ISO-8859-1").contains("\r\n")) break
+                    }
+                    val firstLine = buf.toString("ISO-8859-1").lineSequence().firstOrNull() ?: ""
+                    Log.d("PortalServer", "probe port $port -> $firstLine")
+                    if (firstLine.contains("200")) {
+                        setServletPort(port)
+                        servletPortConfirmed = true
+                        Log.d("PortalServer", "servlet port learned by probe: $port")
+                        return
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { sockRef?.close() }
+                snatRule?.let { RootShell.runOk("iptables -t nat -D POSTROUTING $it 2>/dev/null; true") }
+            }
+        }
+    }
+
     fun start() {
         if (running) return
         running = true
+        servletPortConfirmed = false
         Thread {
             try {
                 val ss = ServerSocket(18080)
@@ -93,7 +165,7 @@ object PortalServer {
             val clientIp = client.inetAddress?.hostAddress ?: ""
             val auth = clientIp in authenticatedIps
             val isPortal = host == "portal.local" || host == "192.168.215.235"
-            val servlet = "http://192.168.88.2:64873"
+            val servlet = "http://192.168.88.2:$currentServletPort"
             fun toServlet() {
                 if (method == "GET" || method == "HEAD") respond(302, "Found", servlet + rawPath)
                 else respond(307, "Temporary Redirect", servlet + rawPath)
@@ -153,7 +225,8 @@ object PortalServer {
             upstream = up
             up.bind(InetSocketAddress("192.168.88.1", 0))
             val sport = up.localPort
-            val rule = "-o taplan0 -p tcp -s 192.168.88.1 --sport $sport --dport 64873 -j SNAT --to-source $clientIp"
+            val port = currentServletPort
+            val rule = "-o taplan0 -p tcp -s 192.168.88.1 --sport $sport --dport $port -j SNAT --to-source $clientIp"
             snatRule = rule
             var snatOk = RootShell.runOk("iptables -t nat -A POSTROUTING $rule")
             var snatTries = 0
@@ -167,7 +240,7 @@ object PortalServer {
                 return false
             }
             stage = "connect"
-            up.connect(InetSocketAddress("192.168.88.2", 64873), 3000)
+            up.connect(InetSocketAddress("192.168.88.2", port), 3000)
             up.soTimeout = 5000
             stage = "connect"
             val req = StringBuilder("$method $rawPath HTTP/1.1\r\n")

@@ -503,6 +503,9 @@ private data class S(
     val wipeTitle: String,
     val wipeWarn: String,
     val wipeConfirm: String,
+    val clientLoginLinkTitle: String,
+    val clientLoginLinkHint: String,
+    val linkCopied: String,
     val dhcpRestartTitle: String,
     val dhcpRestartWarn: String,
     val restartNow: String,
@@ -707,6 +710,9 @@ private val ArStrings = S(
     wipeTitle = "حذف كامل لبيانات التطبيق",
     wipeWarn = "ده هيوقف المحاكي ويمسح قرص المايكروتك المحفوظ وكل الإعدادات والبيانات المؤقتة نهائيًا. مش هينفع يتراجع — خلي نسخة احتياطية الأول لو محتاجها.",
     wipeConfirm = "احذف نهائيًا",
+    clientLoginLinkTitle = "رابط دخول المستخدمين (من أجهزة تانية)",
+    clientLoginLinkHint = "ابعته للي هيتصل بالشبكة من جهازه لو صفحة الدخول ما ظهرتش تلقائيًا عنده.",
+    linkCopied = "اتنسخ الرابط ✅",
     dhcpRestartTitle = "تفعيل DHCP من المايكروتك",
     dhcpRestartWarn = "التفعيل محتاج إعادة تشغيل المحاكي عشان مرحّل DHCP يشتغل وdnsmasq الأندرويد يقف. نعيد التشغيل دلوقتي؟",
     restartNow = "إعادة التشغيل",
@@ -911,6 +917,9 @@ private val EnStrings = S(
     wipeTitle = "Erase all app data",
     wipeWarn = "This stops the emulator and permanently deletes the saved MikroTik disk, all settings and temporary data. This cannot be undone — export a backup first if you need it.",
     wipeConfirm = "Erase permanently",
+    clientLoginLinkTitle = "Client sign-in link (from other devices)",
+    clientLoginLinkHint = "Send this to someone joining from their device if the sign-in page didn't appear automatically.",
+    linkCopied = "Link copied ✅",
     dhcpRestartTitle = "Enable DHCP on the MikroTik",
     dhcpRestartWarn = "Enabling needs an emulator restart so the DHCP relay starts and Android dnsmasq stops. Restart now?",
     restartNow = "Restart now",
@@ -2800,6 +2809,20 @@ private fun ConsoleTab(
 }
 
 @Composable
+private fun LinkRow(url: String, copyLabel: String, onCopy: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            url, Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        IconButton(onClick = onCopy) {
+            Icon(Icons.Filled.ContentCopy, contentDescription = copyLabel)
+        }
+    }
+}
+
+@Composable
 private fun WebTab(s: S) {
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -2870,6 +2893,34 @@ private fun WebTab(s: S) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
         )
         Spacer(Modifier.height(6.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(s.clientLoginLinkTitle, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    s.clientLoginLinkHint, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LinkRow(
+                    url = "http://portal.local/login",
+                    copyLabel = s.copyLog,
+                    onCopy = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("portal", "http://portal.local/login"))
+                        Toast.makeText(context, s.linkCopied, Toast.LENGTH_SHORT).show()
+                    },
+                )
+                LinkRow(
+                    url = "http://192.168.215.235/login",
+                    copyLabel = s.copyLog,
+                    onCopy = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("portal", "http://192.168.215.235/login"))
+                        Toast.makeText(context, s.linkCopied, Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {

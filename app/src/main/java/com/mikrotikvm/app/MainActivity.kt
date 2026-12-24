@@ -1548,7 +1548,7 @@ private fun App(
                     }
                 }
                 if (running) {
-                    if (prefs.getInt("disk_major", 0) == 4) PortalServer.start()
+                    PortalServer.start()
                     scope.launch {
                         withContext(Dispatchers.IO) {
                             VmManager.ensureForwardAccepts()

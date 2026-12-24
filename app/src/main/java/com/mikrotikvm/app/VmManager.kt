@@ -325,6 +325,18 @@ object VmManager {
         }
     }
 
+    /** حذف كامل لبيانات التطبيق: إيقاف خادم التحويل والشبكة ومسح الملفات والإعدادات ونسخة التشغيل المؤقتة. */
+    fun wipeAllData(context: Context) {
+        PortalServer.stop()
+        runCatching { context.stopService(Intent(context, PortalService::class.java)) }
+        stopSoftApCmd()
+        removeNetworkRules()
+        RootShell.runOk("rm -rf $TMP_DIR")
+        context.filesDir.listFiles()?.forEach { it.deleteRecursively() }
+        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
     /** مصدر نت المحاكي: APII من الإعدادات (auto/wifi/data) — بيجبر سوكيتات QEMU (روت) على جدول شبكة معين. */
     fun applyNetSource(context: Context, progress: (String) -> Unit) {
         try {
@@ -470,28 +482,19 @@ object VmManager {
         }
     }
 
-    /** استيراد قرص جاهز: qcow2 بيتنسخ زي ما هو، وVDI بيتحوّل بـ qemu-img. */
+    /** استيراد قرص جاهز: qcow2 بيتنسخ زي ما هو؛ وVDI/VMDK/VHD/VHDX وأرشيف OVA بتتحول لـ qcow2 بـ qemu-img. */
     fun importDisk(context: Context, src: File, major: Int = 0): Boolean {
         return try {
-            val header = ByteArray(512)
-            FileInputStream(src).use { it.read(header) }
-            val isQcow2 = header[0] == 0x51.toByte() && header[1] == 0x46.toByte() &&
-                header[2] == 0x49.toByte() && header[3] == 0xFB.toByte()
             val dest = diskFile(context)
-            val ok = if (isQcow2) {
-                src.copyTo(dest, overwrite = true)
-                true
-            } else {
-                // VDI أو صيغة تانية: تحويل بـ qemu-img من نسخة التشغيل
-                ensureTmpRuntime(context) { }
-                val vdiDest = File(context.filesDir, "import-disk.vdi")
-                src.copyTo(vdiDest, overwrite = true)
-                val converted = RootShell.runOk(
-                    "LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img convert -f vdi -O qcow2 " +
-                        "${RootShell.q(vdiDest.absolutePath)} ${RootShell.q(dest.absolutePath)}"
-                )
-                vdiDest.delete()
-                converted
+            val format = detectDiskFormat(src)
+            val ok = when (format) {
+                "qcow2" -> {
+                    src.copyTo(dest, overwrite = true)
+                    dest.exists() && dest.length() > 0
+                }
+                "vdi", "vmdk", "vpc", "vhdx" -> convertToQcow2(context, src, format, dest)
+                "ova" -> importOva(context, src, dest)
+                else -> convertToQcow2(context, src, "vdi", dest)
             }
             if (ok) {
                 context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).edit()
@@ -505,6 +508,94 @@ object VmManager {
             Log.e("VmManager", "importDisk failed", e)
             false
         }
+    }
+
+    /** نوع صورة القرص من محتواها: qcow2/vdi/vmdk/vpc(VHD)/vhdx/ova أو unknown. */
+    private fun detectDiskFormat(file: File): String {
+        return try {
+            file.inputStream().use { inp ->
+                val head = ByteArray(512)
+                var read = 0
+                while (read < head.size) {
+                    val n = inp.read(head, read, head.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                if (read < 4) return "unknown"
+                val magic8 = String(head, 0, minOf(read, 8), Charsets.US_ASCII)
+                when {
+                    head[0] == 0x51.toByte() && head[1] == 0x46.toByte() &&
+                        head[2] == 0x49.toByte() && head[3] == 0xFB.toByte() -> "qcow2"
+                    magic8.startsWith("KDMV") -> "vmdk"
+                    magic8.startsWith("vhdxfile") -> "vhdx"
+                    read >= 68 && head[64] == 0x7F.toByte() && head[65] == 0x10.toByte() &&
+                        head[66] == 0xDA.toByte() && head[67] == 0xBE.toByte() -> "vdi"
+                    read >= 262 && String(head, 257, 5, Charsets.US_ASCII) == "ustar" -> "ova"
+                    else -> {
+                        val len = file.length()
+                        if (len <= 512) {
+                            "unknown"
+                        } else {
+                            file.inputStream().use { tail ->
+                                tail.skip(len - 512)
+                                val foot = ByteArray(512)
+                                var r2 = 0
+                                while (r2 < foot.size) {
+                                    val n2 = tail.read(foot, r2, foot.size - r2)
+                                    if (n2 < 0) break
+                                    r2 += n2
+                                }
+                                if (r2 >= 8 && String(foot, 0, 8, Charsets.US_ASCII) == "conectix") "vpc" else "unknown"
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
+    private fun convertToQcow2(context: Context, src: File, format: String, dest: File): Boolean {
+        ensureTmpRuntime(context) { }
+        val tmpSrc = File(context.filesDir, "import-disk.$format")
+        src.copyTo(tmpSrc, overwrite = true)
+        val converted = RootShell.runOk(
+            "LD_LIBRARY_PATH=$TMP_DIR/usr/lib $TMP_DIR/usr/bin/qemu-img convert -f $format -O qcow2 " +
+                "${RootShell.q(tmpSrc.absolutePath)} ${RootShell.q(dest.absolutePath)}"
+        )
+        tmpSrc.delete()
+        return converted
+    }
+
+    private fun importOva(context: Context, src: File, dest: File): Boolean {
+        val outDir = File(context.filesDir, "ova-import")
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+        val result = try {
+            FileInputStream(src).use { TarExtractor.extract(it, outDir) }
+            val exts = listOf("vdi", "vmdk", "qcow2", "vhd", "vhdx", "img", "raw")
+            val disk = outDir.walkTopDown()
+                .filter { it.isFile && it.extension.lowercase() in exts }
+                .maxByOrNull { it.length() }
+            if (disk == null) {
+                false
+            } else {
+                when (val fmt = detectDiskFormat(disk)) {
+                    "qcow2" -> {
+                        disk.copyTo(dest, overwrite = true)
+                        dest.exists() && dest.length() > 0
+                    }
+                    "vdi", "vmdk", "vpc", "vhdx" -> convertToQcow2(context, disk, fmt, dest)
+                    else -> convertToQcow2(context, disk, "vdi", dest)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("VmManager", "importOva failed", e)
+            false
+        }
+        outDir.deleteRecursively()
+        return result
     }
 
     fun ensureSoftAp(context: Context, ssid: String) {

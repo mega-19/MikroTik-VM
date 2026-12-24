@@ -215,24 +215,45 @@ private fun isMikroTikIso(file: java.io.File): Boolean {
     }
 }
 
-/** فحص محتوى قرص جاهز: qcow2 (QFI\xfb) أو VDI (توقيع 0xBEDA107F عند offset 64). */
+/** فحص محتوى قرص جاهز: qcow2 أو VDI أو VMDK أو VHD/VHDX أو OVA (أرشيف tar). */
 private fun isDiskImageContent(file: java.io.File): Boolean {
     return try {
         file.inputStream().use { inp ->
-            val head = ByteArray(68)
+            val head = ByteArray(512)
             var read = 0
             while (read < head.size) {
                 val n = inp.read(head, read, head.size - read)
                 if (n < 0) break
                 read += n
             }
-            if (read >= 4 && head[0] == 0x51.toByte() && head[1] == 0x46.toByte() &&
-                head[2] == 0x49.toByte() && head[3] == 0xFB.toByte()
-            ) {
-                true
-            } else {
+            if (read < 4) return false
+            val magic8 = String(head, 0, minOf(read, 8), Charsets.US_ASCII)
+            when {
+                head[0] == 0x51.toByte() && head[1] == 0x46.toByte() &&
+                    head[2] == 0x49.toByte() && head[3] == 0xFB.toByte() -> true
+                magic8.startsWith("KDMV") -> true
+                magic8.startsWith("vhdxfile") -> true
                 read >= 68 && head[64] == 0x7F.toByte() && head[65] == 0x10.toByte() &&
-                    head[66] == 0xDA.toByte() && head[67] == 0xBE.toByte()
+                    head[66] == 0xDA.toByte() && head[67] == 0xBE.toByte() -> true
+                read >= 262 && String(head, 257, 5, Charsets.US_ASCII) == "ustar" -> true
+                else -> {
+                    val len = file.length()
+                    if (len <= 512) {
+                        false
+                    } else {
+                        file.inputStream().use { tail ->
+                            tail.skip(len - 512)
+                            val foot = ByteArray(512)
+                            var r2 = 0
+                            while (r2 < foot.size) {
+                                val n2 = tail.read(foot, r2, foot.size - r2)
+                                if (n2 < 0) break
+                                r2 += n2
+                            }
+                            r2 >= 8 && String(foot, 0, 8, Charsets.US_ASCII) == "conectix"
+                        }
+                    }
+                }
             }
         }
     } catch (_: Exception) {
@@ -479,6 +500,9 @@ private data class S(
     val webMobile: String,
     val needFileFirst: String,
     val mustBeMikroTik: String,
+    val wipeTitle: String,
+    val wipeWarn: String,
+    val wipeConfirm: String,
     val keyboardLabel: String,
     val sendCmd: String,
     val typeHint: String,
@@ -676,7 +700,10 @@ private val ArStrings = S(
     webDesktop = "وضع الكمبيوتر",
     webMobile = "وضع الموبايل",
     needFileFirst = "اختر الملف الأول",
-    mustBeMikroTik = "الملف ده مش نسخة مايكروتك x86 صالحة — اختر ملف ISO ببصمة MikroTik أو قرص VirtualBox (qcow2/VDI). نسخ 7 غير مدعومة.",
+    mustBeMikroTik = "الملف ده مش نسخة مايكروتك x86 صالحة — اختر ملف ISO ببصمة MikroTik أو قرص VirtualBox (qcow2/VDI/VMDK/VHD/OVA). نسخ 7 غير مدعومة.",
+    wipeTitle = "حذف كامل لبيانات التطبيق",
+    wipeWarn = "ده هيوقف المحاكي ويمسح قرص المايكروتك المحفوظ وكل الإعدادات والبيانات المؤقتة نهائيًا. مش هينفع يتراجع — خلي نسخة احتياطية الأول لو محتاجها.",
+    wipeConfirm = "احذف نهائيًا",
     keyboardLabel = "لوحة المفاتيح",
     sendCmd = "إرسال",
     typeHint = "اكتب أمر المايكروتك هنا...",
@@ -874,7 +901,10 @@ private val EnStrings = S(
     webDesktop = "Desktop mode",
     webMobile = "Mobile mode",
     needFileFirst = "Pick a file first",
-    mustBeMikroTik = "This file is not a valid MikroTik x86 image — pick a MikroTik ISO (MikroTik volume label) or a VirtualBox disk (qcow2/VDI). Version 7 is not supported.",
+    mustBeMikroTik = "This file is not a valid MikroTik x86 image — pick a MikroTik ISO (MikroTik volume label) or a VirtualBox disk (qcow2/VDI/VMDK/VHD/OVA). Version 7 is not supported.",
+    wipeTitle = "Erase all app data",
+    wipeWarn = "This stops the emulator and permanently deletes the saved MikroTik disk, all settings and temporary data. This cannot be undone — export a backup first if you need it.",
+    wipeConfirm = "Erase permanently",
     keyboardLabel = "Keyboard",
     sendCmd = "Send",
     typeHint = "Type a MikroTik command here...",
@@ -1415,6 +1445,21 @@ private fun App(
         }
     }
 
+    /** حذف كامل لبيانات التطبيق: إيقاف آمن للمحاكي ثم مسح كل شيء وإعادة تشغيل الواجهة من الأول. */
+    fun wipeAllAction() {
+        if (busy != null) return
+        busy = s.loading
+        logEvent(s.wipeTitle)
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { VmManager.stopVmSafe(effectivePass(), context) }
+                VmManager.wipeAllData(context)
+            }
+            busy = null
+            (context as? android.app.Activity)?.recreate()
+        }
+    }
+
     // نبض السجل كل ثانية أثناء أي عملية طويلة عشان المستخدم يشوف إن الشغل ماشي وآخر مرحلة إيه
     LaunchedEffect(busy) {
         while (busy != null) {
@@ -1795,6 +1840,7 @@ private fun App(
                         wizardTmp = null
                         setupMsg = null
                     },
+                    onWipeAll = { wipeAllAction() },
                     onEnableDhcp = {
                         scope.launch {
                             try {
@@ -2872,6 +2918,7 @@ private fun SettingsTab(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onChangeVersion: () -> Unit,
+    onWipeAll: () -> Unit,
     onApplyMikro: () -> Unit,
     onEnableDhcp: () -> Unit,
 ) {
@@ -2988,6 +3035,35 @@ private fun SettingsTab(
                 Text(
                     s.stopVmFirst, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        var showWipeConfirm by remember { mutableStateOf(false) }
+        SettingsCard(s.wipeTitle) {
+            Text(
+                s.wipeWarn, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = { showWipeConfirm = true },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(s.wipeTitle) }
+            if (showWipeConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showWipeConfirm = false },
+                    title = { Text(s.wipeTitle) },
+                    text = { Text(s.wipeWarn) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showWipeConfirm = false
+                            onWipeAll()
+                        }) { Text(s.wipeConfirm, color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showWipeConfirm = false }) { Text(s.cancel) }
+                    },
                 )
             }
         }

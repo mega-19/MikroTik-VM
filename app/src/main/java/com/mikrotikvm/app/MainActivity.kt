@@ -181,10 +181,10 @@ private fun parseVersion(name: String): Pair<Int, Int> {
     return major to minor
 }
 
-/** تصنيف دعم النسخة: 1=مدعومة (4.10..6.x)، 0=غير مدعومة، -1=غير معروفة من الاسم */
+/** تصنيف دعم النسخة: 1=قابلة للاختيار (أي x86 حتى 6.x)، 0=غير مدعومة (7+)، -1=غير معروفة من الاسم */
 private fun versionSupport(major: Int, minor: Int): Int {
     if (major == 0) return -1
-    val supported = (major == 4 && minor >= 10) || major == 5 || major == 6
+    val supported = major in 2..6
     return if (supported) 1 else 0
 }
 
@@ -453,6 +453,7 @@ private data class S(
     val chosenFile: String,
     val versionTooNew: String,
     val versionTooOld: String,
+    val versionOldWarn: String,
     val versionUnknown: String,
     val diskSizeLabel: String,
     val credsTitle: String,
@@ -643,13 +644,14 @@ private val ArStrings = S(
     hidePass = "إخفاء كلمة السر",
     wizardTitle = "إعداد نسخة المايكروتك",
     wizardHint = "اختر نسخة RouterOS نوع x86 وحدد مساحة القرص وحجم الرامات — والتطبيق هيثبتها ويجهزها للتشغيل على طول.",
-    supportedRange = "النسخ المدعومة: x86 من إصدار 4.10 إلى 6.49+. نسخ 7 غير مدعومة ولا يمكن تشغيلها هنا.",
+    supportedRange = "اختر أي نسخة MikroTik x86 (ISO أو قرص VirtualBox جاهز). يُنصح بـ5.15 فأعلى — النسخ الأقدم مجربة وغير مضمونة لظهور تسجيل الدخول التلقائي. نسخ 7 غير مدعومة.",
     sourceIso = "ملف ISO — تثبيت جديد",
     sourceDisk = "قرص جاهز مفعّل / بإعداداتي في مكان تاني",
     chooseFile = "اختيار الملف",
     chosenFile = "الملف المختار",
     versionTooNew = "الإصدار ده 7 أو أحدث — نسخ 7 مش مدعومة في التطبيق. اختر نسخة x86 من 4.10 إلى 6.49+.",
-    versionTooOld = "الإصدار ده أقدم من 4.10 — النسخ المدعومة من 4.10 إلى 6.49+ فقط.",
+    versionTooOld = "الإصدار ده غير مدعوم.",
+    versionOldWarn = "نسخة قديمة: التطبيق هيجرب يشغلها، بس ظهور تسجيل الدخول التلقائي مش مضمون عليها (المختبر الناجح يبدأ من 5.15).",
     versionUnknown = "تعذر التعرف على إصدار مايكروتك من اسم الملف — يجب اختيار نسخة مايكروتك x86 مدعومة، وتأكد إن اسم الملف فيه رقم الإصدار مثل mikrotik-6.49.iso",
     diskSizeLabel = "مساحة القرص",
     credsTitle = "بيانات دخول النسخة الجاهزة",
@@ -674,7 +676,7 @@ private val ArStrings = S(
     webDesktop = "وضع الكمبيوتر",
     webMobile = "وضع الموبايل",
     needFileFirst = "اختر الملف الأول",
-    mustBeMikroTik = "الملف ده مش نسخة مايكروتك مدعومة — يجب اختيار نسخة مايكروتك x86 مدعومة (من 4.10 إلى 6.49+).",
+    mustBeMikroTik = "الملف ده مش نسخة مايكروتك x86 صالحة — اختر ملف ISO ببصمة MikroTik أو قرص VirtualBox (qcow2/VDI). نسخ 7 غير مدعومة.",
     keyboardLabel = "لوحة المفاتيح",
     sendCmd = "إرسال",
     typeHint = "اكتب أمر المايكروتك هنا...",
@@ -840,13 +842,14 @@ private val EnStrings = S(
     hidePass = "Hide password",
     wizardTitle = "MikroTik image setup",
     wizardHint = "Pick an x86 RouterOS image, choose disk size and RAM — the app will install and prepare it for you.",
-    supportedRange = "Supported versions: x86 from 4.10 to 6.49+. Version 7 is not supported and cannot run here.",
+    supportedRange = "Pick any MikroTik x86 image (ISO or ready VirtualBox disk). 5.15 or newer is recommended — older versions are tested but automatic sign-in appearance is not guaranteed. Version 7 is not supported.",
     sourceIso = "ISO file — fresh install",
     sourceDisk = "Ready activated disk / my existing config elsewhere",
     chooseFile = "Choose file",
     chosenFile = "Selected file",
     versionTooNew = "This is version 7 or newer — version 7 is not supported. Pick an x86 image from 4.10 to 6.49+.",
-    versionTooOld = "This version is older than 4.10 — only 4.10 to 6.49+ are supported.",
+    versionTooOld = "This version is not supported.",
+    versionOldWarn = "Old version: the app will try to run it, but automatic sign-in appearance is not guaranteed (tested working from 5.15).",
     versionUnknown = "Could not identify a MikroTik version from the file name — you must pick a supported x86 MikroTik image, and make sure the file name contains the version like mikrotik-6.49.iso",
     diskSizeLabel = "Disk size",
     credsTitle = "Ready image login credentials",
@@ -871,7 +874,7 @@ private val EnStrings = S(
     webDesktop = "Desktop mode",
     webMobile = "Mobile mode",
     needFileFirst = "Pick a file first",
-    mustBeMikroTik = "This file is not a supported MikroTik image — you must pick a supported x86 MikroTik version (4.10 to 6.49+).",
+    mustBeMikroTik = "This file is not a valid MikroTik x86 image — pick a MikroTik ISO (MikroTik volume label) or a VirtualBox disk (qcow2/VDI). Version 7 is not supported.",
     keyboardLabel = "Keyboard",
     sendCmd = "Send",
     typeHint = "Type a MikroTik command here...",
@@ -1553,7 +1556,7 @@ private fun App(
                         withContext(Dispatchers.IO) {
                             VmManager.ensureForwardAccepts()
                             VmManager.ensurePortalInput()
-                            VmManager.ensurePortalJumps()
+                            VmManager.ensurePortalJumps(context)
                         }
                     }
                 }
@@ -1987,9 +1990,13 @@ private fun WizardScreen(
                 s.versionTooOld, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            fileName != null && (major in 2..4 || (major == 5 && minor < 15)) -> Text(
+                s.versionOldWarn, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
             fileName != null && support == -1 -> Text(
-                s.versionUnknown, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
+                s.versionUnknown, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
         if (mode == "iso") {
@@ -2060,7 +2067,7 @@ private fun WizardScreen(
         }
         Button(
             onClick = onStart,
-            enabled = fileName != null && support == 1 && busy == null && !vmRunning,
+            enabled = fileName != null && support != 0 && busy == null && !vmRunning,
             modifier = Modifier.fillMaxWidth().height(58.dp),
         ) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null)

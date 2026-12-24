@@ -262,27 +262,30 @@ object VmManager {
         // تحويل HTTP نفسه من الموبايل (DNAT لخادم التحويل) لكل النسخ: رد تحويل الضيف
         // غير موثوق عبر النسخ/إصدارات أندرويد (4.x بيرد 404، وبعض الأجهزة ما بتلتقطش تحويله)،
         // بينما رد الموبايل 302 + Location ثابت وبيظهر الإشعار من أول اتصال.
+        // لكن ده لنسخ 4.x بس (مش مدعومة في المعالج أصلًا دلوقتي وبتشتغل بس كأقراص مستوردة قديمة بالصدفة)؛
+        // نسخ 5.26+ تحويل الضيف الأصلي بتاعها شغال من الأول فما بنتدخلش خالص.
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS")
+        RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")
         RootShell.runOk("iptables -N VMHSF 2>/dev/null; true")
-        RootShell.runOk(
-            "iptables -C FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF 2>/dev/null || " +
-                "iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF"
-        )
-        RootShell.runOk("iptables -F VMHSF")
-        RootShell.runOk("iptables -A VMHSF -d 192.168.88.2 -j RETURN")
-        RootShell.runOk("iptables -A VMHSF -d 192.168.215.235 -j RETURN")
-        RootShell.runOk("iptables -A VMHSF -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
-        RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
-        RootShell.runOk(
-            "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
-                "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
-        )
-        RootShell.runOk("iptables -t nat -F VMHS")
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
-        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
-        ensurePortalInput()
+            RootShell.runOk(
+                "iptables -C FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF 2>/dev/null || " +
+                    "iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF"
+            )
+            RootShell.runOk("iptables -F VMHSF")
+            RootShell.runOk("iptables -A VMHSF -d 192.168.88.2 -j RETURN")
+            RootShell.runOk("iptables -A VMHSF -d 192.168.215.235 -j RETURN")
+            RootShell.runOk("iptables -A VMHSF -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
+            RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
+            RootShell.runOk(
+                "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
+                    "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
+            )
+            RootShell.runOk("iptables -t nat -F VMHS")
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+            RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+            ensurePortalInput()
     }
 
     /** تحديث استثناءات بوابة الهوتسبوت: عناوين العملاء المسجلين دخول بتعدي HTTP بتاعها من غير تحويل للبوابة. */
@@ -313,7 +316,7 @@ object VmManager {
     }
 
     /** إعادة تأكيد قفزات سلطتي البوابة لو ضاعت (أندرويد ممكن يمسح قواعد مرجعية مع تغيير الشبكات). */
-    fun ensurePortalJumps() {
+    fun ensurePortalJumps(context: Context) {
         if (!RootShell.runOk("iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null")) {
             RootShell.runOk("iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS")
         }
@@ -384,12 +387,17 @@ object VmManager {
             val lines = out.lines().filter { it.isNotBlank() }
             val firstThree = lines.drop(2).take(3)
             if (firstThree.any { it.startsWith("NFQUEUE") }) {
+                val hadVmhsfJump = RootShell.runOk("iptables -C FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF 2>/dev/null")
                 RootShell.runOk("iptables -D FORWARD -i swlan0 -o taplan0 -j ACCEPT")
                 RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
-                RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")
+                if (hadVmhsfJump) {
+                    RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")
+                }
                 RootShell.runOk("iptables -I FORWARD 1 -i taplan0 -o swlan0 -j ACCEPT")
                 RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -o taplan0 -j ACCEPT")
-                RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF")
+                if (hadVmhsfJump) {
+                    RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF")
+                }
             }
         } catch (_: Exception) {
         }

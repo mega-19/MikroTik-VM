@@ -174,6 +174,9 @@ object VmManager {
         progress("ضبط الشبكة...")
         applyNetwork()
         applyNetSource(context, progress)
+        runCatching {
+            context.startForegroundService(Intent(context, PortalService::class.java))
+        }
         PortalServer.start()
         if (autoAp) {
             progress("تشغيل الهوتسبوت...")
@@ -565,6 +568,7 @@ object VmManager {
      */
     fun stopVmSafe(password: String, context: Context? = null) {
         PortalServer.stop()
+        context?.let { runCatching { it.stopService(Intent(it, PortalService::class.java)) } }
         try {
             MikroApi(password = password).use { api ->
                 api.login()

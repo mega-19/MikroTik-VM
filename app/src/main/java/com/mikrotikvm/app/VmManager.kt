@@ -259,10 +259,9 @@ object VmManager {
             "iptables -t nat -C PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53 2>/dev/null || " +
                 "iptables -t nat -A PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53"
         )
-        RootShell.runOk(
-            "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:64873 2>/dev/null || " +
-                "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:64873"
-        )
+        // قاعدة التحويل المباشر القديمة لعنوان البوابة: الروت "/" لازم يعدي على خادم التحويل
+        // عشان يحوّل لصفحة الحالة أو الدخول حسب حالة العميل، فبنحذفها لو موجودة من نسخة قديمة.
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:64873")
         // كشف البوابة التلقائي: رفض فوري (RST) لطلبات HTTPS من غير المسجلين لكل النسخ،
         // لأن أندرويد الحديث بيجرّب HTTPS الأول وبيعّلق في تحويل الضيف المشفر فما بيكملش لطلب HTTP.
         // الرفض بيخليه يرجع لطلب HTTP فورًا فيظهر إشعار تسجيل الدخول.
@@ -290,7 +289,7 @@ object VmManager {
             )
             RootShell.runOk("iptables -t nat -F VMHS")
             RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
-            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+            RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
             RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
             ensurePortalInput()
     }
@@ -305,14 +304,17 @@ object VmManager {
         RootShell.runOk("iptables -A VMHSF -d 192.168.88.2 -j RETURN")
         RootShell.runOk("iptables -A VMHSF -d 192.168.215.235 -j RETURN")
         RootShell.runOk("iptables -A VMHSF -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
-        // NAT تحويل HTTP من الموبايل (كل النسخ)
+        // NAT تحويل HTTP من الموبايل (كل النسخ): ترتيب السلسلة مهم —
+        // عنوان البوابة نفسه بيروح لخادم التحويل في الحالتين (مسجل أو لا) عشان الروت "/" يتحول صح،
+        // والمسجلون بيعدوا بعد كده لطلباتهم الخارجية من غير تحويل.
         RootShell.runOk("iptables -t nat -F VMHS")
+        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
+        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
         for (ip in activeIps) {
             RootShell.runOk("iptables -t nat -A VMHS -s $ip -j RETURN")
         }
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
-        RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
         RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
+        PortalServer.setAuthenticatedIps(activeIps.toSet())
     }
 
     /** سماح حزم نقطة الاتصال لخادم تحويل البوابة المحلي (فايروول أندرويد بيمنعها افتراضيًا). */

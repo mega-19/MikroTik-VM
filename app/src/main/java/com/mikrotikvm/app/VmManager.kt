@@ -260,8 +260,8 @@ object VmManager {
                 "iptables -t nat -A PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53"
         )
         RootShell.runOk(
-            "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80 2>/dev/null || " +
-                "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80"
+            "iptables -t nat -C PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:64873 2>/dev/null || " +
+                "iptables -t nat -A PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:64873"
         )
         // كشف البوابة التلقائي: رفض فوري (RST) لطلبات HTTPS من غير المسجلين لكل النسخ،
         // لأن أندرويد الحديث بيجرّب HTTPS الأول وبيعّلق في تحويل الضيف المشفر فما بيكملش لطلب HTTP.
@@ -487,6 +487,7 @@ object VmManager {
         RootShell.runOk("iptables -D FORWARD -i taplan0 -o swlan0 -j ACCEPT")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:64873")
         RootShell.runOk("iptables -D INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT")
         RootShell.runOk("iptables -D INPUT -i swlan0 -p udp --dport 10067 -j ACCEPT")
         RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")

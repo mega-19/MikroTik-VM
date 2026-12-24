@@ -1553,6 +1553,7 @@ private fun App(
                         withContext(Dispatchers.IO) {
                             VmManager.ensureForwardAccepts()
                             VmManager.ensurePortalInput()
+                            VmManager.ensurePortalJumps()
                         }
                     }
                 }

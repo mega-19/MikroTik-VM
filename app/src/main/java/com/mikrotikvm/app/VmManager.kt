@@ -312,6 +312,16 @@ object VmManager {
         }
     }
 
+    /** إعادة تأكيد قفزات سلطتي البوابة لو ضاعت (أندرويد ممكن يمسح قواعد مرجعية مع تغيير الشبكات). */
+    fun ensurePortalJumps() {
+        if (!RootShell.runOk("iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null")) {
+            RootShell.runOk("iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS")
+        }
+        if (!RootShell.runOk("iptables -C FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF 2>/dev/null")) {
+            RootShell.runOk("iptables -I FORWARD 1 -i swlan0 -p tcp --dport 443 -j VMHSF")
+        }
+    }
+
     /** مصدر نت المحاكي: APII من الإعدادات (auto/wifi/data) — بيجبر سوكيتات QEMU (روت) على جدول شبكة معين. */
     fun applyNetSource(context: Context, progress: (String) -> Unit) {
         try {

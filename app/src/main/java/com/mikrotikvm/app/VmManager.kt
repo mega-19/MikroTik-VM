@@ -260,6 +260,12 @@ object VmManager {
         // بيطلب عناوين خارجية (generate_204)، وبدون التقاطها من الموبايل الطلب بيعدي من NAT التليفون
         // مباشرة فالصفحة ما تظهرش تلقائيًا أبدًا. العملاء المسجلون مستثنون عبر سلسلة VMHS (بتتحدث من الاستطلاع).
         RootShell.runOk("iptables -t nat -N VMHS 2>/dev/null; true")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS")
+        RootShell.runOk(
+            "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS 2>/dev/null || " +
+                "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 443 -j VMHS"
+        )
         RootShell.runOk(
             "iptables -t nat -C PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS 2>/dev/null || " +
                 "iptables -t nat -I PREROUTING 2 -i swlan0 -p tcp --dport 80 -j VMHS"
@@ -267,6 +273,9 @@ object VmManager {
         RootShell.runOk("iptables -t nat -F VMHS")
         RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
         RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+        // رفض سريع لطلبات HTTPS من غير المسجلين: أندرويد الحديث بيجرّب HTTPS الأول،
+        // والرفض الفوري بيخليه يرجع لطلب HTTP اللي بيتحول للبوابة فيظهر إشعار تسجيل الدخول.
+        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
         RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
         ensurePortalInput()
     }
@@ -279,6 +288,7 @@ object VmManager {
         }
         RootShell.runOk("iptables -t nat -A VMHS -d 192.168.88.2 -j RETURN")
         RootShell.runOk("iptables -t nat -A VMHS -d 192.168.215.235 -j RETURN")
+        RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 443 -j REJECT --reject-with tcp-reset")
         RootShell.runOk("iptables -t nat -A VMHS -p tcp --dport 80 -j DNAT --to-destination 192.168.215.235:18080")
     }
 
@@ -383,6 +393,7 @@ object VmManager {
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
         RootShell.runOk("iptables -D INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 80 -j VMHS")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp --dport 443 -j VMHS")
         RootShell.runOk("iptables -t nat -F VMHS")
         RootShell.runOk("iptables -t nat -X VMHS")
     }

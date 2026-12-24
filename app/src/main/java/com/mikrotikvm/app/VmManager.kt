@@ -191,7 +191,7 @@ object VmManager {
         // DHCP من المايكروتك نفسه (اختياري من الإعدادات): مرحّل + إيقاف dnsmasq بتاع أندرويد
         val dhcpPrefs = context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE)
         if (dhcpPrefs.getBoolean("vm_dhcp_mikro", false)) {
-            startDhcpRelayWithDnsmasqKill()
+            ensureDhcpRelay(context)
         }
         return true
     }
@@ -319,6 +319,9 @@ object VmManager {
         if (!RootShell.runOk("iptables -C INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT 2>/dev/null")) {
             RootShell.runOk("iptables -I INPUT 1 -i swlan0 -p tcp --dport 18080 -j ACCEPT")
         }
+        if (!RootShell.runOk("iptables -C INPUT -i swlan0 -p udp --dport 10067 -j ACCEPT 2>/dev/null")) {
+            RootShell.runOk("iptables -I INPUT 1 -i swlan0 -p udp --dport 10067 -j ACCEPT")
+        }
     }
 
     /** إعادة تأكيد قفزات سلطتي البوابة لو ضاعت (أندرويد ممكن يمسح قواعد مرجعية مع تغيير الشبكات). */
@@ -421,19 +424,60 @@ object VmManager {
         }
     }
 
-    private fun startDhcpRelayWithDnsmasqKill() {
+    fun ensureDhcpRelay(context: Context) {
         try {
+            if (!context.getSharedPreferences("mikrotikvm", Context.MODE_PRIVATE).getBoolean("vm_dhcp_mikro", false)) return
+            if (DhcpRelay.isRunning()) return
             val out = RootShell.run("ip addr show swlan0").second
-            val swIp = Regex("""inet\s+(\d+\.\d+\.\d+\.\d+)""").find(out)?.groupValues?.get(1) ?: return
-            DhcpRelay.start(giaddrIp = swIp)
+            var swIp: String? = null
+            var tries = 0
+            while (swIp == null && tries < 15) {
+                swIp = Regex("""inet\s+(\d+\.\d+\.\d+\.\d+)""").find(RootShell.run("ip addr show swlan0").second)?.groupValues?.get(1)
+                if (swIp == null) {
+                    Thread.sleep(1000)
+                    tries++
+                }
+            }
+            val giaddrIp = swIp ?: return
+            // منفذ 67 مشغول بخادم DHCP بتاع أندرويد: بنحوّل طلبات DHCP الواردة لمنفذ المرحّل 10067
+            // قبل ما توصل لسوكتات النظام، وبنسمح ردود الضيف توصل لسوكت المرحّل على 68 (giaddr).
+            RootShell.runOk("echo 1 > /proc/sys/net/ipv4/conf/swlan0/route_localnet")
+            RootShell.runOk(
+                "iptables -t nat -C PREROUTING -i swlan0 -p udp --dport 67 -j DNAT --to-destination 127.0.0.1:10067 2>/dev/null || " +
+                    "iptables -t nat -A PREROUTING -i swlan0 -p udp --dport 67 -j DNAT --to-destination 127.0.0.1:10067"
+            )
+            RootShell.runOk(
+                "iptables -C INPUT -i taplan0 -p udp --dport 68 -j ACCEPT 2>/dev/null || " +
+                    "iptables -I INPUT 1 -i taplan0 -p udp --dport 68 -j ACCEPT"
+            )
+            RootShell.runOk("echo 1 > /proc/sys/net/ipv4/conf/taplan0/route_localnet")
+            RootShell.runOk("iptables -t nat -D PREROUTING -i taplan0 -p udp --dport 68 -j DNAT --to-destination 127.0.0.1:10068")
+            RootShell.runOk(
+                "iptables -t nat -C PREROUTING -i taplan0 -p udp --dport 68 -j DNAT --to-destination 192.168.215.235:10068 2>/dev/null || " +
+                    "iptables -t nat -A PREROUTING -i taplan0 -p udp --dport 68 -j DNAT --to-destination 192.168.215.235:10068"
+            )
+            RootShell.runOk(
+                "iptables -C INPUT -i taplan0 -p udp --dport 10068 -j ACCEPT 2>/dev/null || " +
+                    "iptables -I INPUT 1 -i taplan0 -p udp --dport 10068 -j ACCEPT"
+            )
+            DhcpRelay.start(giaddrIp = giaddrIp)
             val dnsPid = RootShell.run("pidof dnsmasq").second.trim().split(Regex("\\s+")).firstOrNull()
             if (!dnsPid.isNullOrBlank()) RootShell.runOk("kill $dnsPid")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("VmManager", "dhcp relay setup failed", e)
         }
     }
 
     fun removeNetworkRules() {
         DhcpRelay.stop()
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 67 -j DNAT --to-destination 127.0.0.1:10067")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 67 -j DNAT --to-destination 192.168.215.235:10067")
+        RootShell.runOk("iptables -D INPUT -i taplan0 -p udp --dport 68 -j ACCEPT")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i taplan0 -p udp --dport 68 -j DNAT --to-destination 127.0.0.1:10068")
+        RootShell.runOk("iptables -t nat -D PREROUTING -i taplan0 -p udp --dport 68 -j DNAT --to-destination 192.168.215.235:10068")
+        RootShell.runOk("iptables -D INPUT -i taplan0 -p udp --dport 10068 -j ACCEPT")
+        RootShell.runOk("echo 0 > /proc/sys/net/ipv4/conf/taplan0/route_localnet")
+        RootShell.runOk("echo 0 > /proc/sys/net/ipv4/conf/swlan0/route_localnet")
         RootShell.runOk("ip rule del priority 800")
         RootShell.runOk("ip rule del priority 900")
         RootShell.runOk("ip rule del iif swlan0 table 2000")
@@ -443,6 +487,7 @@ object VmManager {
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p udp --dport 53 -j DNAT --to-destination 192.168.88.2:53")
         RootShell.runOk("iptables -t nat -D PREROUTING -i swlan0 -p tcp -d 192.168.215.235 --dport 80 -j DNAT --to-destination 192.168.88.2:80")
         RootShell.runOk("iptables -D INPUT -i swlan0 -p tcp --dport 18080 -j ACCEPT")
+        RootShell.runOk("iptables -D INPUT -i swlan0 -p udp --dport 10067 -j ACCEPT")
         RootShell.runOk("iptables -D FORWARD -i swlan0 -p tcp --dport 443 -j VMHSF")
         RootShell.runOk("iptables -F VMHSF")
         RootShell.runOk("iptables -X VMHSF")

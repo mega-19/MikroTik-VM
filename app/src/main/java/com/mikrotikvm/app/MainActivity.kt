@@ -503,6 +503,9 @@ private data class S(
     val wipeTitle: String,
     val wipeWarn: String,
     val wipeConfirm: String,
+    val dhcpRestartTitle: String,
+    val dhcpRestartWarn: String,
+    val restartNow: String,
     val keyboardLabel: String,
     val sendCmd: String,
     val typeHint: String,
@@ -704,6 +707,9 @@ private val ArStrings = S(
     wipeTitle = "حذف كامل لبيانات التطبيق",
     wipeWarn = "ده هيوقف المحاكي ويمسح قرص المايكروتك المحفوظ وكل الإعدادات والبيانات المؤقتة نهائيًا. مش هينفع يتراجع — خلي نسخة احتياطية الأول لو محتاجها.",
     wipeConfirm = "احذف نهائيًا",
+    dhcpRestartTitle = "تفعيل DHCP من المايكروتك",
+    dhcpRestartWarn = "التفعيل محتاج إعادة تشغيل المحاكي عشان مرحّل DHCP يشتغل وdnsmasq الأندرويد يقف. نعيد التشغيل دلوقتي؟",
+    restartNow = "إعادة التشغيل",
     keyboardLabel = "لوحة المفاتيح",
     sendCmd = "إرسال",
     typeHint = "اكتب أمر المايكروتك هنا...",
@@ -905,6 +911,9 @@ private val EnStrings = S(
     wipeTitle = "Erase all app data",
     wipeWarn = "This stops the emulator and permanently deletes the saved MikroTik disk, all settings and temporary data. This cannot be undone — export a backup first if you need it.",
     wipeConfirm = "Erase permanently",
+    dhcpRestartTitle = "Enable DHCP on the MikroTik",
+    dhcpRestartWarn = "Enabling needs an emulator restart so the DHCP relay starts and Android dnsmasq stops. Restart now?",
+    restartNow = "Restart now",
     keyboardLabel = "Keyboard",
     sendCmd = "Send",
     typeHint = "Type a MikroTik command here...",
@@ -1602,6 +1611,7 @@ private fun App(
                             VmManager.ensureForwardAccepts()
                             VmManager.ensurePortalInput()
                             VmManager.ensurePortalJumps(context)
+                            VmManager.ensureDhcpRelay(context)
                         }
                     }
                 }
@@ -1876,6 +1886,14 @@ private fun App(
                                 prefs.edit().putBoolean("vm_dhcp_mikro", true).apply()
                                 settingsMsg = s.applied
                                 logEvent(s.dhcpEnable)
+                                withContext(Dispatchers.IO) {
+                                    runCatching { VmManager.stopVmSafe(effectivePass(), context) }
+                                }
+                                guestReady = false
+                                bootStartMs = null
+                                bootElapsedSec = 0
+                                vmRunning = false
+                                startVmAction()
                             } catch (e: Exception) {
                                 settingsMsg = s.apiErrorPrefix + (e.message ?: "")
                             }
@@ -2983,11 +3001,6 @@ private fun SettingsTab(
             }
         }
         Spacer(Modifier.height(10.dp))
-        // الهوتسبوت
-        SettingsCard(s.hotspotSettings) {
-            Text(s.dhcpHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(onClick = onEnableDhcp, enabled = vmRunning) { Text(s.dhcpEnable) }
-        }
         Spacer(Modifier.height(10.dp))
         // النسخ الاحتياطي وتغيير النسخة
         SettingsCard(s.backupTitle) {

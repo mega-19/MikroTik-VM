@@ -35,11 +35,18 @@ object DhcpRelay {
             val clientCh = DatagramChannel.open().apply {
                 socket().reuseAddress = true
                 socket().broadcast = true
-                socket().bind(InetSocketAddress(67))
+                // منفذ 67 مشغول بخادم DHCP بتاع أندرويد (rkstack)؛ بنستقبل على 10067
+                // والطلبات بتوصلنا عن طريق قاعدة DNAT في PREROUTING (شوف VmManager).
+                socket().bind(InetSocketAddress(10067))
                 configureBlocking(false)
             }
             val serverCh = DatagramChannel.open().apply {
-                socket().bind(null)
+                socket().reuseAddress = true
+                socket().broadcast = true
+                // ردود الضيف بترجع لعنوان الـ giaddr على منفذ 68 (محمي لعملية التطبيق)،
+                // فبنلقطها بقاعدة DNAT من taplan0 إلى giaddr:10068 ونربط هنا على نفس العنوان
+                // عشان مصدر الحزم المرسلة للضيف يطابق giaddr (الضيف بيرفض المُرحّل من مصدر مختلف).
+                socket().bind(InetSocketAddress(InetAddress.getByName(giaddrIp), 10068))
                 configureBlocking(false)
             }
             clientCh.register(sel, SelectionKey.OP_READ, "client")
@@ -97,28 +104,30 @@ object DhcpRelay {
                     val data = ByteArray(len)
                     buf.flip()
                     buf.get(data)
+                    Log.d("DhcpRelay", "recv ch=${key.attachment()} len=$len from=$from")
                     when (key.attachment()) {
                         "client" -> {
                             val srcIp = from.address?.hostAddress ?: ""
-                            if (!srcIp.startsWith("192.168.215.")) continue
+                            // طلبات الاكتشاف (DISCOVER) مصدرها 0.0.0.0 لأن العميل لسه من غير عنوان
+                            if (!srcIp.startsWith("192.168.215.") && srcIp != "0.0.0.0") continue
                             if (data[0].toInt() != 1) continue // BOOTREQUEST
-                            System.arraycopy(giaddr, 0, data, 24, 4)
-                            data[3] = (data[3] + 1).toByte() // hops
-                            val out = DatagramPacket(data, data.size, guestAddr, 67)
-                            serverCh.socket().send(out)
+                            // من غير تعديل giaddr: خادم الضيف (5.x) بيسقط الحزم المُرحّلة بـ giaddr،
+                            // لكنه بيرد على الاكتشاف المباشر بعرض بث، فبنمرر الحزمة زي ما هي.
+                            val sentNow = serverCh.send(ByteBuffer.wrap(data), InetSocketAddress(guestAddr, 67))
+                            Log.d("DhcpRelay", "forwarded sent=$sentNow len=$len from=$srcIp")
                         }
                         "server" -> {
                             if (data[0].toInt() != 2) continue // BOOTREPLY
-                            val out = DatagramPacket(
-                                data, data.size,
-                                InetAddress.getByName("255.255.255.255"), 68,
+                            clientCh.send(
+                                ByteBuffer.wrap(data),
+                                InetSocketAddress(InetAddress.getByName("255.255.255.255"), 68),
                             )
-                            (key.channel() as DatagramChannel).let { clientCh.socket().send(out) }
+                            Log.d("DhcpRelay", "reply len=$len from=$from")
                         }
                     }
                 }
             } catch (e: Exception) {
-                if (running.get()) Log.e("DhcpRelay", "loop error: ${e.message}")
+                if (running.get()) Log.e("DhcpRelay", "loop error", e)
             }
         }
     }

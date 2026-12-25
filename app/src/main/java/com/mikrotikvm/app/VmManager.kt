@@ -875,7 +875,7 @@ object VmManager {
                     val cmd = "{\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":\"sendkey $key\"}}\r\n"
                     writer.write(cmd.toByteArray(Charsets.UTF_8)); writer.flush()
                     readReply()
-                    Thread.sleep(120)
+                    Thread.sleep(220)
                 }
             }
         } catch (e: Exception) {
@@ -1077,8 +1077,10 @@ object VmManager {
             if (hash == prevHash) stable++ else stable = 0
             prevHash = hash
             if (stable >= 2 && topOnly) return true
+            // شاشة ثابتة وقت طويل بعد إقلاع بطيء = شاشة دخول حتى لو توزيع النص مختلف (نسخ أحدث)
+            if (stable >= 2 && waited >= 240) return true
         }
-        return stable >= 1 && lastTopOnly
+        return stable >= 1 && (lastTopOnly || waited >= 240)
     }
 
     private fun provisionGuest(
@@ -1093,7 +1095,14 @@ object VmManager {
         writeRunScript(context, ramMb)
         if (!launchScript("run.sh", "provision.log")) return
         if (!waitQmpUp(30)) return
-        waitForLoginPrompt(context, 240, progress)
+        if (!waitForLoginPrompt(context, 420, progress)) {
+            // ما لقيناش شاشة الدخول: ما نكمّلش كتابة على الفاضي وما نعلّمش التجهيز كمكتمل —
+            // التشغيل الجاي هيعيد المحاولة من الأول.
+            progress(tr(context, "تعذر الوصول لشاشة الدخول — ستتم إعادة التجهيز في التشغيل التالي", "Login screen not reached — provisioning will retry on next start"))
+            runCatching { qmpCommand("quit") }
+            waitPidGone(15)
+            return
+        }
         qmpType(user + "\n"); Thread.sleep(3000)
         qmpType(loginPass + "\n"); Thread.sleep(3000)
         if (loginPass.isBlank()) {
